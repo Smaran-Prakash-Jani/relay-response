@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { parseGraph, findRoute, distanceKm, remainingEdges } from '../src/engine/graph';
 import { apply, autonomyLedger, blockedRoads, hazardFor, committed, metrics, type Command } from '../src/engine/engine';
 import { createScenario } from '../src/engine/scenario';
+import { triage } from '../src/engine/agents/demand';
 import { ITEMS, type OperationState } from '../src/engine/types';
 
 const buf = readFileSync(new URL('../public/data/graph.bin', import.meta.url));
@@ -31,8 +32,9 @@ function assertInvariants(s: OperationState) {
   for (const v of s.vehicles) {
     if (v.status !== 'en_route' && v.status !== 'returning') continue;
     assert.ok(v.route, `${v.id} moving without a route`);
-    assert.ok(!v.route!.roads.some(r => blocked.has(r)), `${v.id} route uses a closed road`);
-    assert.ok(!v.route!.edges.some(e => hazard[e] === Infinity) || v.route!.edges.length === 0 || true);
+    const ahead = remainingEdges(v.route!, v.progress);
+    assert.ok(ahead.every(e => !blocked.has(graph.road[e])), `${v.id} route uses a closed road`);
+    assert.ok(ahead.every(e => Number.isFinite(hazard[e])), `${v.id} route uses an impassable edge`);
   }
   const busy = s.deliveries.filter(d => d.status !== 'delivered').map(d => d.vehicleId);
   assert.equal(new Set(busy).size, busy.length, 'vehicle carries two deliveries');
@@ -71,6 +73,8 @@ test('bridge closure reroutes affected vehicles around the closed roads', () => 
   let s = tickN(coordinate(createScenario()), 3);
   s = run(s, { type: 'bridgeClosure' });
   assert.equal(s.closures.length, 1);
+  assertInvariants(s); // before the coordinator or model is allowed to run
+  assertInvariants(tickN(s, 1));
   s = coordinate(s);
   assertInvariants(s);
   assert.ok(s.revisions.length >= 1, 'at least one route revision');
@@ -81,6 +85,7 @@ test('bridge closure reroutes affected vehicles around the closed roads', () => 
 test('stock loss re-sources reservations and reports shortfalls', () => {
   let s = coordinate(createScenario());
   s = run(s, { type: 'depotShortage' });
+  assertInvariants(s); // stock invariants hold atomically
   s = coordinate(s);
   assertInvariants(s);
   s = run(s, { type: 'sosRequest' });
@@ -94,12 +99,14 @@ test('stock loss re-sources reservations and reports shortfalls', () => {
 test('rain surge closes flooded roads and nothing drives through them', () => {
   let s = tickN(coordinate(createScenario()), 2);
   s = run(s, { type: 'rainSurge' });
+  assertInvariants(s);
+  assertInvariants(tickN(s, 1));
   s = coordinate(s);
   assertInvariants(s);
   const hazard = hazardFor(graph, s.zones);
   for (const v of s.vehicles) {
     if (v.status !== 'en_route' || !v.route) continue;
-    const flooded = v.route.edges.filter(e => hazard[e] === Infinity).length;
+    const flooded = remainingEdges(v.route, v.progress).filter(e => hazard[e] === Infinity).length;
     assert.equal(flooded, 0, `${v.id} drives through flood water`);
   }
 });
@@ -151,6 +158,26 @@ test('autonomy ledger counts agent work from the audit log', () => {
   assert.equal(l.dispatches, s.deliveries.length);
   assert.equal(l.reroutes, s.revisions.length);
   assert.ok(l.rejectedPaths >= l.reroutes, 'every revision rejects at least the current route');
+});
+
+test('priority bands cannot be overridden by population or age', () => {
+  const s = createScenario();
+  const normal = s.requests.find(r => r.priority === 'normal')!;
+  normal.people = 100_000;
+  normal.createdAt = -10_000;
+  const order = triage(s);
+  assert.equal(order[0].priority, 'critical');
+  assert.ok(order.slice(order.indexOf(normal)).every(r => r.priority === 'normal'));
+});
+
+test('old command IDs remain idempotent for the operation lifetime', () => {
+  let s = createScenario();
+  const original: Command = { type: 'reopen', id: 'old-command', closureId: 'missing' };
+  s = apply(s, original, ctx);
+  for (let i = 0; i < 301; i++) {
+    s = apply(s, { type: 'reopen', id: `later-${i}`, closureId: 'missing' }, ctx);
+  }
+  assert.equal(apply(s, original, ctx), s);
 });
 
 test('event ids stay unique', () => {

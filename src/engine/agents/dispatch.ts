@@ -3,9 +3,8 @@ import { fmtQty, log, mins, type Ctx } from '../core';
 import { positionAlong } from '../graph';
 import { committed, needOf, reservedAt } from '../ledger';
 import { ITEMS, type Check, type Delivery, type Depot, type OperationState, type ReliefRequest, type Route, type Vehicle } from '../types';
-import { priorityScore } from './demand';
-import { blockedRoads, routeBetween } from './routing';
-import { hazardFor } from './weather';
+import { comparePriority } from './demand';
+import { routeBetween, routeSafetyChecks } from './routing';
 
 /** Advance the simulation clock: move vehicles along their routes, deliver, and return them to depot. */
 export function tick(s: OperationState, ctx: Ctx, minutes: number) {
@@ -61,7 +60,7 @@ export function pickVehicle(s: OperationState, depotId: string, loadKg: number) 
 
 /** Turn queued reservations into deliveries as vehicles free up, most urgent first. */
 export function dispatchReservations(s: OperationState, ctx: Ctx) {
-  const queue = [...s.reservations].sort((a, b) => priorityScore(s, s.requests.find(x => x.id === b.requestId)!) - priorityScore(s, s.requests.find(x => x.id === a.requestId)!));
+  const queue = [...s.reservations].sort((a, b) => comparePriority(s, s.requests.find(x => x.id === a.requestId)!, s.requests.find(x => x.id === b.requestId)!));
   for (const res of queue) {
     const depot = s.depots.find(d => d.id === res.depotId)!;
     const req = s.requests.find(r => r.id === res.requestId)!;
@@ -81,19 +80,15 @@ export function dispatchReservations(s: OperationState, ctx: Ctx) {
 
 /** Constraint gate: the only way a delivery is created. Nothing reaches state unless every check passes. */
 export function commitDelivery(s: OperationState, ctx: Ctx, r: ReliefRequest, depot: Depot, v: Vehicle, route: Route, qty: number, reason: string, fromReservation: number) {
-  const g = ctx.graph;
-  const blocked = blockedRoads(s);
-  const hazard = hazardFor(g, s.zones);
   const kg = ITEMS[r.item].kg;
   const c = committed(s, r.id);
   const checks: Check[] = [
     { label: 'Stock on hand', pass: depot.stock[r.item] - (reservedAt(s, depot.id, r.item) - fromReservation) >= qty, detail: `${depot.stock[r.item]} ${ITEMS[r.item].unit} at ${depot.id}` },
     { label: 'Vehicle capacity', pass: qty * kg <= v.capacityKg, detail: `${Math.round(qty * kg)} / ${v.capacityKg} kg` },
     { label: 'Vehicle idle at depot', pass: v.status === 'available' && v.depotId === depot.id },
-    { label: 'Route avoids closures', pass: !route.roads.some(x => blocked.has(x)) },
-    { label: 'Route avoids flooded roads', pass: !route.edges.some(e => hazard[e] === Infinity) },
+    ...routeSafetyChecks(s, ctx, route),
     { label: 'No over-commitment', pass: r.delivered + c.inTransit + c.reserved - fromReservation + qty <= r.quantity, detail: `${r.delivered + c.inTransit + c.reserved - fromReservation + qty} / ${r.quantity}` },
-    { label: 'Positive quantity', pass: qty > 0 },
+    { label: 'Positive integer quantity', pass: Number.isSafeInteger(qty) && qty > 0 },
   ];
   if (!checks.every(x => x.pass)) {
     log(s, { agent: 'Coordinator', kind: 'check', severity: 'critical', title: `Dispatch rejected for ${r.shelter}`, detail: 'A proposed assignment failed a hard constraint and was not committed.', checks });

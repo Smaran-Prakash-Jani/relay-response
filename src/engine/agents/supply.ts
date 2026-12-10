@@ -3,7 +3,7 @@ import { fmtQty, log, mins, type Ctx } from '../core';
 import { distanceKm } from '../graph';
 import { available, needOf, reservedAt } from '../ledger';
 import { ITEMS, type Item, type OperationState, type ReliefRequest, type Route } from '../types';
-import { priorityScore } from './demand';
+import { comparePriority } from './demand';
 import { commitDelivery, pickVehicle } from './dispatch';
 import { routeBetween } from './routing';
 
@@ -15,7 +15,7 @@ export function validateReservations(s: OperationState) {
       if (over <= 0) continue;
       const list = s.reservations
         .filter(r => r.depotId === depot.id && r.item === item)
-        .sort((a, b) => priorityScore(s, s.requests.find(x => x.id === a.requestId)!) - priorityScore(s, s.requests.find(x => x.id === b.requestId)!));
+        .sort((a, b) => comparePriority(s, s.requests.find(x => x.id === b.requestId)!, s.requests.find(x => x.id === a.requestId)!));
       for (const res of list) {
         if (over <= 0) break;
         const cut = Math.min(res.quantity, over);

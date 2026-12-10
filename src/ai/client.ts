@@ -19,8 +19,8 @@ export async function aiStatus(): Promise<AiStatus> {
   try { return await post<AiStatus>('status', null, 4000); } catch { return { available: false, kind: 'none', model: null }; }
 }
 
-export async function aiPlan(s: OperationState): Promise<AiPlan | { error: string }> {
-  try { return await post<AiPlan>('plan', aiSnapshot(s), 50000); }
+export async function aiPlan(s: OperationState, timeoutMs = 50000): Promise<AiPlan | { error: string }> {
+  try { return await post<AiPlan>('plan', aiSnapshot(s), timeoutMs); }
   catch (e) { return { error: e instanceof Error ? (e.name === 'TimeoutError' ? 'Model timed out' : e.message) : 'Model call failed' }; }
 }
 

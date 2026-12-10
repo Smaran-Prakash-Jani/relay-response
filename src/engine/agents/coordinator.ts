@@ -4,7 +4,7 @@ import { distanceKm, nearestEdge, remainingEdges, roadLabel } from '../graph';
 import { needOf } from '../ledger';
 import { PRIORITY_WEIGHT } from '../scenario';
 import type { Check, Coordinate, OperationState, ReliefRequest } from '../types';
-import { priorityScore, triage } from './demand';
+import { comparePriority, triage } from './demand';
 import { dispatchReservations } from './dispatch';
 import { validateTrips } from './routing';
 import { allocate, validateReservations } from './supply';
@@ -82,7 +82,7 @@ export function unsafeArea(s: OperationState, ctx: Ctx) {
     .filter(v => v.status === 'en_route' && v.route)
     .map(v => ({ v, r: s.requests.find(r => r.id === s.deliveries.find(d => d.id === v.deliveryId)?.requestId)! }))
     .filter(x => x.r)
-    .sort((a, b) => priorityScore(s, b.r) - priorityScore(s, a.r));
+    .sort((a, b) => comparePriority(s, a.r, b.r));
   let point: Coordinate | null = null;
   for (const { v } of active) {
     const edges = remainingEdges(v.route!, v.progress);
