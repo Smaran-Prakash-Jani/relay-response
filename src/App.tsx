@@ -2,9 +2,11 @@ import {
   Activity, Bot, CloudRainWind, Construction, LayoutDashboard, ListChecks, PackageX, Pause, Play, RotateCcw,
   Siren, Truck, Warehouse, Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { aiBrief, aiPlan, aiStatus, ruleBrief, type AiStatus } from './ai/client';
-import { MapView } from './components/MapView';
+import { IndiaPanel, RainTimeline } from './components/IndiaPanel';
+import { MapView, type MapMode } from './components/MapView';
+import { hotspots, loadForecast, type Forecast, type RainScenario } from './weather/india';
 import {
   ActivityView, AgentStrip, BriefCard, DeliveriesTable, FleetView, Kpis, PriorityRequests, RequestsView,
   RevisionCard, SupplyView, Timeline, clock,
@@ -41,6 +43,14 @@ export default function App() {
   const [brief, setBrief] = useState<{ text: string; source: string } | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
   const [live, setLive] = useState<LiveWeather | null>(null);
+  const [mapMode, setMapMode] = useState<MapMode>('india');
+  const [forecast, setForecast] = useState<Forecast | null>(null);
+  const [forecastError, setForecastError] = useState('');
+  const [hour, setHour] = useState(0);
+  const [rainPlaying, setRainPlaying] = useState(true);
+  const [rainScenario, setRainScenario] = useState<RainScenario>('forecast');
+  const [focus, setFocus] = useState<{ lon: number; lat: number; zoom: number; key: number } | null>(null);
+  const spots = useMemo(() => (forecast ? hotspots(forecast, rainScenario) : []), [forecast, rainScenario]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const inflight = useRef(false);
@@ -55,6 +65,7 @@ export default function App() {
     ]).then(([buf, meta]) => { if (!cancelled) setGraph(parseGraph(buf, meta)); })
       .catch(e => { if (!cancelled) setLoadError(String(e.message ?? e)); });
     aiStatus().then(setAi);
+    loadForecast().then(f => { if (!cancelled) setForecast(f); }).catch(e => { if (!cancelled) setForecastError(e instanceof Error ? e.message : 'request failed'); });
     // Live conditions for context only; the scenario keeps its own simulated rainfall.
     fetch('https://api.open-meteo.com/v1/forecast?latitude=12.95&longitude=77.69&current=temperature_2m,precipitation,wind_speed_10m&timezone=Asia%2FKolkata', { signal: AbortSignal.timeout(6000) })
       .then(r => r.json())
@@ -109,6 +120,13 @@ export default function App() {
     if (started && state.cycleRequested && !inflight.current) void runCycle(state.cycleRequested);
   }, [started, state.cycleRequested, runCycle]);
 
+  // Rain field animation through the 48-hour forecast.
+  useEffect(() => {
+    if (mapMode !== 'india' || !rainPlaying || !forecast || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const id = window.setInterval(() => setHour(h => (h + 1) % Math.max(1, forecast.times.length)), 450);
+    return () => window.clearInterval(id);
+  }, [mapMode, rainPlaying, forecast]);
+
   // Simulation clock.
   useEffect(() => {
     if (!graph || !started || !playing) return;
@@ -118,6 +136,7 @@ export default function App() {
 
   const start = () => {
     if (!graph) return;
+    setMapMode('theatre');
     if (!started) { setStarted(true); setPlaying(true); void runCycle('Operation start'); }
     else void runCycle('Manual re-plan');
   };
@@ -199,10 +218,24 @@ export default function App() {
             <div className="grid">
               <SpotlightCard className="span-8 map-card" label="Operations map">
                 <div className="card-head">
-                  <h2 className="card-title"><LayoutDashboard size={16} />Operations map</h2>
-                  <span className="card-meta">OSM roads · {graph ? `${graph.nodeCount.toLocaleString('en-IN')} nodes, ${graph.edgeCount.toLocaleString('en-IN')} directed edges` : 'loading graph…'}</span>
+                  <div className="map-modes">
+                    <h2 className="card-title"><LayoutDashboard size={16} />{mapMode === 'india' ? 'India flood watch' : 'Operation theatre'}</h2>
+                    <div className="seg" role="group" aria-label="Map view">
+                      <button aria-pressed={mapMode === 'india'} onClick={() => setMapMode('india')}>India</button>
+                      <button aria-pressed={mapMode === 'theatre'} onClick={() => setMapMode('theatre')}>Bengaluru East</button>
+                    </div>
+                  </div>
+                  <span className="card-meta">{mapMode === 'india' ? `Live rain forecast · ${forecast ? forecast.grid.length + forecast.cities.length : '…'} points` : `OSM roads · ${graph ? `${graph.nodeCount.toLocaleString('en-IN')} nodes, ${graph.edgeCount.toLocaleString('en-IN')} directed edges` : 'loading graph…'}`}</span>
                 </div>
-                <MapView state={state} ready={!!graph} onCloseRoad={closeRoad} />
+                <MapView state={state} ready={!!graph} onCloseRoad={closeRoad} mode={mapMode} forecast={forecast} hour={hour} scenario={rainScenario} spots={spots} focus={focus}
+                  onPickCity={name => { const s = spots.find(x => x.name === name); if (s) setFocus({ lon: s.lon, lat: s.lat, zoom: 9, key: Date.now() }); }} />
+                {mapMode === 'india' && (
+                  <>
+                    <IndiaPanel forecast={forecast} error={forecastError} spots={spots} scenario={rainScenario} setScenario={s => { setRainScenario(s); if (s === 'cyclone') { setHour(0); setRainPlaying(true); } }}
+                      onFocus={s => setFocus({ lon: s.lon, lat: s.lat, zoom: 9, key: Date.now() })} onOpenTheatre={() => setMapMode('theatre')} />
+                    <RainTimeline forecast={forecast} hour={hour} setHour={h => { setHour(h); setRainPlaying(false); }} playing={rainPlaying} setPlaying={setRainPlaying} scenario={rainScenario} />
+                  </>
+                )}
               </SpotlightCard>
               <Timeline s={state} />
               <PriorityRequests s={state} />

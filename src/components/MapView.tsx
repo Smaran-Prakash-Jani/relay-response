@@ -1,3 +1,4 @@
+import type * as maplibregl from 'maplibre-gl';
 import { Map as MLMap, Marker, NavigationControl, Popup, ScaleControl, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -5,11 +6,42 @@ import { Construction, Crosshair } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { requestStatus } from '../engine/engine';
 import { ITEMS, type Coordinate, type FloodZone, type OperationState } from '../engine/types';
+import { cycloneCentre, rainValue, type Forecast, type Hotspot, type RainScenario } from '../weather/india';
 
 // MapLibre resolves its worker relative to its own module; bundlers move that file, so point at it explicitly.
 setWorkerUrl(new URL(workerUrl, location.href).href);
 
 const BOUNDS: [[number, number], [number, number]] = [[77.6, 12.885], [77.77, 13.015]];
+const INDIA: [[number, number], [number, number]] = [[67.5, 6], [98, 36.5]];
+export type MapMode = 'theatre' | 'india';
+const CAT_COLOR = ['match', ['get', 'level'], 4, '#FF5C66', 3, '#FF8389', 2, '#F4B860', 1, '#3DDBD9', '#A2A9B0'] as maplibregl.ExpressionSpecification;
+const label = ['coalesce', ['get', 'name:en'], ['get', 'name']] as maplibregl.ExpressionSpecification;
+
+/** Dark basemap from OpenFreeMap vector tiles (OpenMapTiles schema, © OpenStreetMap contributors). */
+function basemapLayers(): maplibregl.LayerSpecification[] {
+  const minorRoad = ['match', ['get', 'class'], ['minor', 'service', 'track'], true, false];
+  return [
+    { id: 'bg', type: 'background', paint: { 'background-color': '#121619' } },
+    { id: 'landuse-urban', type: 'fill', source: 'ofm', 'source-layer': 'landuse', filter: ['match', ['get', 'class'], ['residential', 'commercial', 'industrial'], true, false], paint: { 'fill-color': '#171d20' } },
+    { id: 'ofm-water', type: 'fill', source: 'ofm', 'source-layer': 'water', paint: { 'fill-color': '#15323b' } },
+    { id: 'ofm-river', type: 'line', source: 'ofm', 'source-layer': 'waterway', filter: ['match', ['get', 'class'], ['river', 'canal'], true, false], paint: { 'line-color': '#1f4b57', 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.6, 10, 1.6, 15, 4] } },
+    { id: 'ofm-minor', type: 'line', source: 'ofm', 'source-layer': 'transportation', minzoom: 12, filter: minorRoad as maplibregl.FilterSpecification, paint: { 'line-color': '#2a3135', 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.4, 15, 2, 17, 4] } },
+    { id: 'ofm-mid', type: 'line', source: 'ofm', 'source-layer': 'transportation', minzoom: 9, filter: ['match', ['get', 'class'], ['secondary', 'tertiary'], true, false], paint: { 'line-color': '#3b4347', 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 14, 2.2, 17, 6] } },
+    { id: 'ofm-major', type: 'line', source: 'ofm', 'source-layer': 'transportation', minzoom: 5, filter: ['match', ['get', 'class'], ['motorway', 'trunk', 'primary'], true, false], paint: { 'line-color': '#4f575c', 'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.4, 10, 1.2, 14, 3.4, 17, 9] } },
+    { id: 'ofm-district', type: 'line', source: 'ofm', 'source-layer': 'boundary', minzoom: 7, filter: ['all', ['==', ['get', 'admin_level'], 5], ['!=', ['get', 'maritime'], 1]], paint: { 'line-color': '#3b4347', 'line-width': 0.7, 'line-dasharray': [3, 2] } },
+    { id: 'ofm-state', type: 'line', source: 'ofm', 'source-layer': 'boundary', filter: ['all', ['==', ['get', 'admin_level'], 4], ['!=', ['get', 'maritime'], 1]], paint: { 'line-color': '#6b7378', 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.6, 10, 1.4], 'line-dasharray': [4, 2] } },
+    { id: 'ofm-country', type: 'line', source: 'ofm', 'source-layer': 'boundary', filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1], ['!=', ['get', 'disputed'], 1]], paint: { 'line-color': '#8d939b', 'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.8, 10, 2] } },
+  ] as maplibregl.LayerSpecification[];
+}
+
+function labelLayers(): maplibregl.LayerSpecification[] {
+  return [
+    { id: 'lbl-state', type: 'symbol', source: 'ofm', 'source-layer': 'place', minzoom: 4, maxzoom: 8, filter: ['==', ['get', 'class'], 'state'], layout: { 'text-field': label, 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-transform': 'uppercase', 'text-letter-spacing': 0.15 }, paint: { 'text-color': '#7d848b', 'text-halo-color': '#121619', 'text-halo-width': 1.4 } },
+    { id: 'lbl-city', type: 'symbol', source: 'ofm', 'source-layer': 'place', minzoom: 5, filter: ['==', ['get', 'class'], 'city'], layout: { 'text-field': label, 'text-font': ['Noto Sans Regular'], 'text-size': ['interpolate', ['linear'], ['zoom'], 5, 10, 10, 14] }, paint: { 'text-color': '#c1c7cd', 'text-halo-color': '#121619', 'text-halo-width': 1.4 } },
+    { id: 'lbl-town', type: 'symbol', source: 'ofm', 'source-layer': 'place', minzoom: 8, filter: ['match', ['get', 'class'], ['town', 'suburb'], true, false], layout: { 'text-field': label, 'text-font': ['Noto Sans Regular'], 'text-size': 11 }, paint: { 'text-color': '#8d939b', 'text-halo-color': '#121619', 'text-halo-width': 1.2 } },
+    { id: 'lbl-neighbourhood', type: 'symbol', source: 'ofm', 'source-layer': 'place', minzoom: 12.5, filter: ['match', ['get', 'class'], ['neighbourhood', 'village', 'quarter'], true, false], layout: { 'text-field': label, 'text-font': ['Noto Sans Regular'], 'text-size': 10 }, paint: { 'text-color': '#697077', 'text-halo-color': '#121619', 'text-halo-width': 1.2 } },
+  ] as maplibregl.LayerSpecification[];
+}
 const PRIORITY_COLOR = { critical: '#FF8389', high: '#F4B860', normal: '#A2A9B0' } as const;
 type FC = GeoJSON.FeatureCollection;
 
@@ -35,11 +67,18 @@ function zonesFC(zones: FloodZone[]): FC {
 
 const empty: FC = { type: 'FeatureCollection', features: [] };
 
-export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
+export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'theatre', forecast, hour = 0, scenario = 'forecast', spots = [], focus, onPickCity }: {
   state: OperationState;
   ready: boolean;
   onCloseRoad: (c: Coordinate) => void;
   onSelectVehicle?: (id: string) => void;
+  mode?: MapMode;
+  forecast?: Forecast | null;
+  hour?: number;
+  scenario?: RainScenario;
+  spots?: Hotspot[];
+  focus?: { lon: number; lat: number; zoom: number; key: number } | null;
+  onPickCity?: (name: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MLMap | null>(null);
@@ -50,6 +89,8 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
   const closeRef = useRef(onCloseRoad);
   closeRef.current = onCloseRoad;
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
+  const pickRef = useRef(onPickCity);
+  pickRef.current = onPickCity;
 
   useEffect(() => {
     if (!container.current) return;
@@ -57,15 +98,17 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
       container: container.current,
       bounds: BOUNDS,
       fitBoundsOptions: { padding: 16 },
-      maxBounds: [[77.53, 12.84], [77.84, 13.06]],
-      minZoom: 11,
+      minZoom: 3,
       maxZoom: 17.5,
-      attributionControl: { compact: false, customAttribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> (ODbL) · simulation geometry' },
+      attributionControl: { compact: false, customAttribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> · rain: <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> · simulation' },
       style: {
         version: 8,
+        glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
         sources: {
-          water: { type: 'geojson', data: '/data/water.geojson' },
-          roads: { type: 'geojson', data: '/data/roads.geojson' },
+          ofm: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
+          rain: { type: 'geojson', data: empty },
+          cities: { type: 'geojson', data: empty },
+          storm: { type: 'geojson', data: empty },
           zones: { type: 'geojson', data: empty },
           closures: { type: 'geojson', data: empty },
           ghost: { type: 'geojson', data: empty },
@@ -73,11 +116,15 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
           vehicles: { type: 'geojson', data: empty },
         },
         layers: [
-          { id: 'bg', type: 'background', paint: { 'background-color': '#121619' } },
-          { id: 'water', type: 'fill', source: 'water', paint: { 'fill-color': '#15323b', 'fill-outline-color': '#1f4b57' } },
-          { id: 'roads-minor', type: 'line', source: 'roads', filter: ['>=', ['get', 'c'], 6], paint: { 'line-color': '#2a3135', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.35, 14, 1.4, 17, 4] } },
-          { id: 'roads-mid', type: 'line', source: 'roads', filter: ['all', ['>=', ['get', 'c'], 4], ['<', ['get', 'c'], 6]], paint: { 'line-color': '#3b4347', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.7, 14, 2.2, 17, 6] } },
-          { id: 'roads-major', type: 'line', source: 'roads', filter: ['<', ['get', 'c'], 4], paint: { 'line-color': '#545c61', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 14, 3.4, 17, 9] } },
+          ...basemapLayers(),
+          { id: 'rain-heat', type: 'heatmap', source: 'rain', layout: { visibility: 'none' }, paint: {
+            'heatmap-weight': ['interpolate', ['linear'], ['get', 'p'], 0, 0, 0.5, 0.15, 2, 0.45, 6, 0.8, 15, 1],
+            'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 3, 0.9, 7, 1.6],
+            'heatmap-radius': ['interpolate', ['exponential', 2], ['zoom'], 3, 24, 5, 80, 7, 260],
+            'heatmap-opacity': 0.72,
+            'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(18,22,25,0)', 0.15, 'rgba(61,219,217,0.18)', 0.35, 'rgba(61,219,217,0.45)', 0.6, 'rgba(244,184,96,0.7)', 0.85, 'rgba(255,131,137,0.85)', 1, 'rgba(255,92,102,0.95)'],
+          } },
+          ...labelLayers(),
           { id: 'zone-risk', type: 'fill', source: 'zones', filter: ['==', ['get', 'kind'], 'risk'], paint: { 'fill-color': '#F4B860', 'fill-opacity': 0.08 } },
           { id: 'zone-risk-line', type: 'line', source: 'zones', filter: ['==', ['get', 'kind'], 'risk'], paint: { 'line-color': '#F4B860', 'line-opacity': 0.45, 'line-width': 1, 'line-dasharray': [3, 3] } },
           { id: 'zone-flood', type: 'fill', source: 'zones', filter: ['==', ['get', 'kind'], 'flood'], paint: { 'fill-color': '#FF8389', 'fill-opacity': 0.2 } },
@@ -90,6 +137,11 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
           { id: 'closures', type: 'line', source: 'closures', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#FF8389', 'line-width': 5.5, 'line-dasharray': [1, 0.8] } },
           { id: 'vehicles-halo', type: 'circle', source: 'vehicles', paint: { 'circle-radius': 13, 'circle-color': ['match', ['get', 'status'], 'held', '#FF8389', 'returning', '#A2A9B0', '#3DDBD9'], 'circle-opacity': 0.18 } },
           { id: 'vehicles', type: 'circle', source: 'vehicles', paint: { 'circle-radius': 6, 'circle-color': ['match', ['get', 'status'], 'held', '#FF8389', 'returning', '#A2A9B0', '#3DDBD9'], 'circle-stroke-color': '#F2F4F8', 'circle-stroke-width': 2 } },
+          { id: 'storm-eye', type: 'circle', source: 'storm', layout: { visibility: 'none' }, paint: { 'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 3, 22, 6, 160], 'circle-color': 'transparent', 'circle-stroke-color': '#FF8389', 'circle-stroke-width': 1.5, 'circle-stroke-opacity': 0.8 } },
+          { id: 'storm-label', type: 'symbol', source: 'storm', layout: { visibility: 'none', 'text-field': 'SIMULATED CYCLONE', 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-letter-spacing': 0.15, 'text-offset': [0, -2.6] }, paint: { 'text-color': '#FF8389', 'text-halo-color': '#121619', 'text-halo-width': 1.5 } },
+          { id: 'city-ring', type: 'circle', source: 'cities', layout: { visibility: 'none' }, filter: ['>=', ['get', 'level'], 2], paint: { 'circle-radius': ['+', 10, ['*', 4, ['get', 'level']]], 'circle-color': 'transparent', 'circle-stroke-color': CAT_COLOR, 'circle-stroke-width': 1.5, 'circle-stroke-opacity': 0.7 } },
+          { id: 'city-dot', type: 'circle', source: 'cities', layout: { visibility: 'none' }, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 3, 8, 6], 'circle-color': CAT_COLOR, 'circle-stroke-color': '#121619', 'circle-stroke-width': 1.5 } },
+          { id: 'city-label', type: 'symbol', source: 'cities', layout: { visibility: 'none', 'text-field': ['concat', ['get', 'name'], '  ', ['get', 'mm'], ' mm'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-optional': true }, filter: ['>=', ['get', 'level'], 1], paint: { 'text-color': '#F2F4F8', 'text-halo-color': '#121619', 'text-halo-width': 1.5 } },
         ],
       },
     });
@@ -112,6 +164,9 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
       closeRef.current([e.lngLat.lng, e.lngLat.lat]);
       setClosing(false);
     });
+    m.on('click', 'city-dot', e => { const name = e.features?.[0]?.properties?.name; if (name && pickRef.current) pickRef.current(String(name)); });
+    m.on('mouseenter', 'city-dot', () => { m.getCanvas().style.cursor = 'pointer'; });
+    m.on('mouseleave', 'city-dot', () => { m.getCanvas().style.cursor = ''; });
     m.on('load', () => setLoaded(true));
     map.current = m;
     return () => { m.remove(); map.current = null; markers.current.clear(); };
@@ -186,6 +241,47 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
     (m.getSource('vehicles') as GeoJSONSource).setData({ type: 'FeatureCollection', features });
   }, [loaded, state.vehicles, state.deliveries, state.requests]);
 
+  // National flood-watch mode: rain field + city hotspots.
+  useEffect(() => {
+    const m = map.current;
+    if (!loaded || !m) return;
+    const vis = mode === 'india' ? 'visible' : 'none';
+    for (const id of ['rain-heat', 'storm-eye', 'storm-label', 'city-ring', 'city-dot', 'city-label']) m.setLayoutProperty(id, 'visibility', vis);
+    if (mode === 'india') m.fitBounds(INDIA, { padding: 20, duration: 1600 });
+    else m.fitBounds(BOUNDS, { padding: 16, duration: 1600 });
+  }, [loaded, mode]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!loaded || !m || !forecast) return;
+    const features: GeoJSON.Feature[] = forecast.grid.map(g => ({ type: 'Feature', properties: { p: rainValue(g.hourly, hour, g.lat, g.lon, scenario) }, geometry: { type: 'Point', coordinates: [g.lon, g.lat] } }));
+    for (const c of forecast.cities) features.push({ type: 'Feature', properties: { p: rainValue(c.hourly, hour, c.lat, c.lon, scenario) }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } });
+    if (scenario === 'cyclone') {
+      // Dense ring of samples so the storm reads as a coherent rain band.
+      const c = cycloneCentre(hour);
+      for (let r = 0.4; r <= 2.4; r += 0.5) for (let a = 0; a < 360; a += 30) {
+        const lon = c.lon + Math.cos((a * Math.PI) / 180) * r, lat = c.lat + Math.sin((a * Math.PI) / 180) * r;
+        features.push({ type: 'Feature', properties: { p: rainValue([], hour, lat, lon, 'cyclone') }, geometry: { type: 'Point', coordinates: [lon, lat] } });
+      }
+    }
+    (m.getSource('rain') as GeoJSONSource).setData({ type: 'FeatureCollection', features });
+    (m.getSource('storm') as GeoJSONSource).setData(scenario === 'cyclone'
+      ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [cycloneCentre(hour).lon, cycloneCentre(hour).lat] } }] }
+      : empty);
+  }, [loaded, forecast, hour, scenario]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!loaded || !m) return;
+    const features: GeoJSON.Feature[] = spots.map(s => ({ type: 'Feature', properties: { name: s.name, level: s.category.level, mm: Math.round(s.next48) }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } }));
+    (m.getSource('cities') as GeoJSONSource).setData({ type: 'FeatureCollection', features });
+  }, [loaded, spots]);
+
+  useEffect(() => {
+    if (!loaded || !focus) return;
+    map.current?.flyTo({ center: [focus.lon, focus.lat], zoom: focus.zoom, duration: 1800, essential: true });
+  }, [loaded, focus]);
+
   // HTML markers for depots and shelters.
   useEffect(() => {
     const m = map.current;
@@ -200,6 +296,7 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
         el.title = d.name;
         markers.current.set(d.id, { el, marker: new Marker({ element: el, anchor: 'left', offset: [-8, 0] }).setLngLat(d.coordinate).addTo(m) });
       }
+      markers.current.get(d.id)!.el.style.visibility = mode === 'india' ? 'hidden' : 'visible';
     }
     for (const r of state.requests) {
       seen.add(r.id);
@@ -212,19 +309,20 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
       }
       const st = requestStatus(state, r);
       entry.el.className = `marker-shelter ${st === 'fulfilled' ? 'done' : ''} ${st === 'unmet' ? 'unmet' : ''}`;
+      entry.el.style.visibility = mode === 'india' ? 'hidden' : 'visible';
       entry.el.style.color = PRIORITY_COLOR[r.priority];
       entry.el.title = `${r.shelter} · ${r.quantity} ${ITEMS[r.item].unit} ${ITEMS[r.item].label.toLowerCase()} · ${st.replace('_', ' ')}`;
       (entry.el.querySelector('.marker-tag') as HTMLElement).textContent = `${r.area}${st === 'fulfilled' ? ' ✓' : ''}`;
     }
     for (const [id, entry] of markers.current) if (!seen.has(id)) { entry.marker.remove(); markers.current.delete(id); }
-  }, [loaded, state]);
+  }, [loaded, state, mode]);
 
   return (
     <div className={`map-wrap ${closing ? 'closing' : ''}`}>
       <div ref={container} className="map" role="application" aria-label="Operations map of southeast Bengaluru showing shelters, depots, vehicles, routes, flood zones and closures" />
       {!ready && <div className="map-toast" style={{ color: 'var(--muted)', borderColor: 'var(--line)' }}>Loading road graph…</div>}
       {closing && <div className="map-toast" role="status">Click a road to close it · Esc to cancel</div>}
-      <div className="map-tools">
+      {mode === 'theatre' && <div className="map-tools">
         <button
           className={`btn ${closing ? 'danger' : ''}`}
           aria-pressed={closing}
@@ -235,14 +333,14 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle }: {
         >
           {closing ? <Crosshair size={15} /> : <Construction size={15} />} {closing ? 'Pick a road' : 'Close a road'}
         </button>
-      </div>
-      <div className="map-legend" aria-hidden>
+      </div>}
+      {mode === 'theatre' && <div className="map-legend" aria-hidden>
         <span><i style={{ background: '#3DDBD9' }} />Delivery route</span>
         <span><i style={{ background: 'repeating-linear-gradient(90deg,#A2A9B0 0 4px,transparent 4px 8px)' }} />Route before revision</span>
         <span><i style={{ background: '#FF8389', height: 5 }} />Road closure</span>
         <span><i style={{ background: '#F4B86040', height: 9, border: '1px dashed #F4B860' }} />Flood risk (slow)</span>
         <span><i style={{ background: '#FF838955', height: 9, border: '1px solid #FF8389' }} />Flooded (impassable)</span>
-      </div>
+      </div>}
     </div>
   );
 }
