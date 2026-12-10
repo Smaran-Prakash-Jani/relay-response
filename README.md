@@ -40,6 +40,7 @@ src/engine/engine.ts    pure command reducer: agents + constraint gate + audit l
 src/ai/client.ts        AI calls (plan + brief) with a deterministic fallback brief
 server/ai.ts            model bridge: Ollama locally or Vercel AI Gateway when hosted
 api/ai.ts               Vercel function for POST /api/ai
+server/serve.ts         container server for Cloud Run (static build + /api/ai)
 src/components/*        MapLibre map, India panel + rain timeline, KPIs, agents, revision card, tables
 scripts/build_data.py   compacts the OSM extract into public/data/graph.bin (~4 MB)
 ```
@@ -53,6 +54,12 @@ npm install
 npm run dev            # http://127.0.0.1:5173
 npm test               # engine tests on the real road graph + offline theatre-builder tests
 npm run build          # static build + /api/ai function for Vercel
+```
+
+**Deploy.** Vercel: `vercel deploy --prod` (static site + `api/ai.ts`). Cloud Run: the `Dockerfile` builds the app and serves `dist/` plus `POST /api/ai` from `server/serve.ts` (plain `node:http`, security headers, 30 KB body limit, path-traversal guard) on `$PORT`:
+
+```bash
+gcloud run deploy relay --source . --region asia-south1 --allow-unauthenticated
 ```
 
 **AI.** With [Ollama](https://ollama.com) running and `qwen3.5:2b` pulled, the dev server connects automatically (`RELAY_MODEL` and `OLLAMA_URL` override the defaults). When hosted, set `AI_GATEWAY_API_KEY` or use Vercel OIDC; `RELAY_HOSTED_MODEL` picks the model. Without a model the app runs fully on the deterministic agents and says so in the header.
