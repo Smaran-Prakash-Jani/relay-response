@@ -17,6 +17,7 @@ In every theatre, six specialised agents watch the weather, triage shelter reque
 | Identify available supplies | **Supply agent** tracks on-hand stock and reservations per depot. A reservation can never exceed what a depot holds. |
 | Determine safe delivery routes | **Routing agent** runs A\* over a 53,531-node, 124,742-edge directed OpenStreetMap road graph. It avoids closed roads and flooded segments, prefers to stay out of risk zones, and records the unsafe shortest path it rejected. |
 | Coordinate relief orders and deliveries autonomously | **Demand** ranks needs, **Dispatch** assigns vehicles by capacity, and the **Coordinator** runs a cycle whenever any agent raises an event: a vehicle returning, a closure, a stock loss or a new SOS. |
+| Emergency response beyond weather | **All-hazards.** The *Unsafe area* disruption simulates hostilities across a busy corridor: relief convoys are barred from the core, nearby roads are driven with caution, active vehicles re-plan around it, and shelters inside are held for a negotiated humanitarian corridor instead of sending a vehicle into danger. |
 | Collaborative network of specialised AI agents | Each agent writes proposals, checks and decisions to an auditable activity log. The Coordinator can ask a language model (local Ollama or Vercel AI Gateway) to rank open needs; the engine validates that ranking before using it. |
 
 ## 90-second demo
@@ -27,7 +28,8 @@ In every theatre, six specialised agents watch the weather, triage shelter reque
 3. **Depot stock loss.** 70% of a depot's stock is written off. Reservations above what is left are cut and re-sourced from another depot.
 4. **New SOS request.** A hospital annex needs 150 trauma kits. The swarm sends what exists and reports the exact shortfall as **unmet demand** instead of pretending.
 5. **Rain surge.** Lakes overflow (Bellandur and Varthur in the demo theatre) and roads inside the flood cores become impassable. Any route through them is revised, or held with an escalation if no safe road exists.
-6. **Close a road.** Click any road on the map. **Activity** holds the full audit log, filterable by agent.
+6. **Unsafe area (conflict).** Hostilities are reported across the busiest corridor. Convoys are barred, routes bend around it with evidence, and any shelter inside is held for a humanitarian corridor.
+7. **Close a road.** Click any road on the map. **Activity** holds the full audit log, filterable by agent.
 
 ## Architecture
 

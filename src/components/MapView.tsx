@@ -58,6 +58,11 @@ function circle(center: Coordinate, km: number): Coordinate[] {
 function zonesFC(zones: FloodZone[]): FC {
   const features: GeoJSON.Feature[] = [];
   for (const z of zones) {
+    if (z.kind === 'unsafe') {
+      features.push({ type: 'Feature', properties: { kind: 'caution', name: z.name }, geometry: { type: 'Polygon', coordinates: [circle(z.center, z.riskRadiusKm)] } });
+      features.push({ type: 'Feature', properties: { kind: 'unsafe', name: 'UNSAFE AREA' }, geometry: { type: 'Polygon', coordinates: [circle(z.center, z.floodRadiusKm)] } });
+      continue;
+    }
     features.push({ type: 'Feature', properties: { kind: 'risk', name: z.name }, geometry: { type: 'Polygon', coordinates: [circle(z.center, z.riskRadiusKm)] } });
     if (z.floodRadiusKm > 0) features.push({ type: 'Feature', properties: { kind: 'flood', name: z.name }, geometry: { type: 'Polygon', coordinates: [circle(z.center, z.floodRadiusKm)] } });
   }
@@ -128,6 +133,10 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
           { id: 'zone-risk-line', type: 'line', source: 'zones', filter: ['==', ['get', 'kind'], 'risk'], paint: { 'line-color': '#F4B860', 'line-opacity': 0.45, 'line-width': 1, 'line-dasharray': [3, 3] } },
           { id: 'zone-flood', type: 'fill', source: 'zones', filter: ['==', ['get', 'kind'], 'flood'], paint: { 'fill-color': '#FF8389', 'fill-opacity': 0.2 } },
           { id: 'zone-flood-line', type: 'line', source: 'zones', filter: ['==', ['get', 'kind'], 'flood'], paint: { 'line-color': '#FF8389', 'line-width': 1.5 } },
+          { id: 'zone-caution-line', type: 'line', source: 'zones', filter: ['==', ['get', 'kind'], 'caution'], paint: { 'line-color': '#F2F4F8', 'line-opacity': 0.5, 'line-width': 1, 'line-dasharray': [1, 3] } },
+          { id: 'zone-unsafe', type: 'fill', source: 'zones', filter: ['==', ['get', 'kind'], 'unsafe'], paint: { 'fill-color': '#FF8389', 'fill-opacity': 0.16 } },
+          { id: 'zone-unsafe-line', type: 'line', source: 'zones', filter: ['==', ['get', 'kind'], 'unsafe'], paint: { 'line-color': '#F2F4F8', 'line-width': 2, 'line-dasharray': [2, 2] } },
+          { id: 'zone-unsafe-label', type: 'symbol', source: 'zones', filter: ['==', ['get', 'kind'], 'unsafe'], layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-letter-spacing': 0.15 }, paint: { 'text-color': '#F2F4F8', 'text-halo-color': '#121619', 'text-halo-width': 1.5 } },
           { id: 'ghost', type: 'line', source: 'ghost', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#A2A9B0', 'line-width': 2.5, 'line-opacity': 0.55, 'line-dasharray': [1.5, 2] } },
           { id: 'routes-glow', type: 'line', source: 'routes', filter: ['==', ['get', 'leg'], 'delivery'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#3DDBD9', 'line-width': 9, 'line-opacity': 0.14, 'line-blur': 4 } },
           { id: 'routes', type: 'line', source: 'routes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'leg'], 'held', '#FF8389', 'return', '#6f8f8f', '#3DDBD9'], 'line-width': ['match', ['get', 'leg'], 'return', 2, 3.5], 'line-opacity': ['match', ['get', 'leg'], 'return', 0.6, 0.95] } },
@@ -342,6 +351,7 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
         <span><i style={{ background: '#FF8389', height: 5 }} />Road closure</span>
         <span><i style={{ background: '#F4B86040', height: 9, border: '1px dashed #F4B860' }} />Flood risk (slow)</span>
         <span><i style={{ background: '#FF838955', height: 9, border: '1px solid #FF8389' }} />Flooded (impassable)</span>
+        {state.disruptions.unsafe && <span><i style={{ background: '#FF838929', height: 9, border: '1.5px dashed #F2F4F8' }} />Unsafe area (convoys barred)</span>}
       </div>}
     </div>
   );

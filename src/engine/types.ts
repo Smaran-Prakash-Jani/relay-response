@@ -123,6 +123,8 @@ export interface FloodZone {
   center: Coordinate;
   riskRadiusKm: number;
   floodRadiusKm: number;
+  /** 'unsafe' = area of reported hostilities: relief convoys barred from the core. */
+  kind?: 'flood' | 'unsafe';
 }
 
 export interface RouteRevision {
@@ -194,6 +196,6 @@ export interface OperationState {
   /** Command ids already applied, so repeated clicks or retries cannot double-apply. */
   applied: string[];
   cycleRequested: string | null;
-  disruptions: { bridge: boolean; shortage: boolean; surge: boolean; sos: boolean };
+  disruptions: { bridge: boolean; shortage: boolean; surge: boolean; sos: boolean; unsafe: boolean };
   seq: number;
 }

@@ -1,5 +1,5 @@
 // Vercel function: POST /api/ai  { task: 'status' | 'plan' | 'brief', snapshot }
-import { handleAi } from '../server/ai';
+import { handleAi } from '../server/ai.js';
 
 export async function POST(request: Request): Promise<Response> {
   let body: unknown;

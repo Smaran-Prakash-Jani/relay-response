@@ -1,6 +1,6 @@
 import {
   Activity, Bot, CloudRainWind, Construction, LayoutDashboard, ListChecks, PackageX, Pause, Play, RotateCcw,
-  Siren, Truck, Warehouse, Zap,
+  ShieldAlert, Siren, Truck, Warehouse, Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { aiBrief, aiPlan, aiStatus, ruleBrief, type AiStatus } from './ai/client';
@@ -195,7 +195,7 @@ export default function App() {
       setDeploying({ name: target.name, done: 0, total: 0, error: e instanceof Error ? e.message : 'could not load map data' });
     }
   };
-  const disrupt = (type: 'bridgeClosure' | 'depotShortage' | 'rainSurge' | 'sosRequest') => send({ type, id: uid() });
+  const disrupt = (type: 'bridgeClosure' | 'depotShortage' | 'rainSurge' | 'sosRequest' | 'unsafeArea') => send({ type, id: uid() });
   const closeRoad = (c: Coordinate) => send({ type: 'closeRoadAt', id: uid(), coordinate: c });
 
   if (loadError) return <div className="loading">Could not load the road graph: {loadError}</div>;
@@ -255,6 +255,7 @@ export default function App() {
           <button className={`btn danger ${d.shortage ? 'done' : ''}`} disabled={!started || d.shortage} onClick={() => disrupt('depotShortage')}><PackageX size={15} />Depot stock loss</button>
           <button className={`btn warn ${d.surge ? 'done' : ''}`} disabled={!started || d.surge} onClick={() => disrupt('rainSurge')}><CloudRainWind size={15} />Rain surge</button>
           <button className={`btn warn ${d.sos ? 'done' : ''}`} disabled={!started || d.sos} onClick={() => disrupt('sosRequest')}><Siren size={15} />New SOS request</button>
+          <button className={`btn danger ${d.unsafe ? 'done' : ''}`} disabled={!started || d.unsafe} onClick={() => disrupt('unsafeArea')} title="Simulated conflict: hostilities reported across a busy corridor; relief convoys must stay out"><ShieldAlert size={15} />Unsafe area</button>
           <span className="hint">{started ? 'Or use “Close a road” on the map. Agents re-plan automatically.' : 'Start the operation to dispatch, then inject disruptions while vehicles are moving.'}</span>
         </div>
 

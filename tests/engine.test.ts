@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseGraph, findRoute } from '../src/engine/graph';
+import { parseGraph, findRoute, distanceKm, remainingEdges } from '../src/engine/graph';
 import { apply, blockedRoads, hazardFor, committed, metrics, type Command } from '../src/engine/engine';
 import { createScenario } from '../src/engine/scenario';
 import { ITEMS, type OperationState } from '../src/engine/types';
@@ -102,6 +102,32 @@ test('rain surge closes flooded roads and nothing drives through them', () => {
     const flooded = v.route.edges.filter(e => hazard[e] === Infinity).length;
     assert.equal(flooded, 0, `${v.id} drives through flood water`);
   }
+});
+
+test('unsafe area (conflict) bars convoys from the core and survives a rain surge', () => {
+  let s = tickN(coordinate(createScenario()), 3);
+  s = run(s, { type: 'unsafeArea' });
+  const zone = s.zones.find(z => z.kind === 'unsafe');
+  assert.ok(zone, 'unsafe zone declared');
+  assert.ok(s.events.some(e => e.title.startsWith('Unsafe area declared')));
+  s = coordinate(s);
+  assertInvariants(s);
+  s = run(s, { type: 'unsafeArea' });
+  assert.equal(s.zones.filter(z => z.kind === 'unsafe').length, 1, 'declaring twice is a no-op');
+  s = coordinate(run(s, { type: 'rainSurge' }));
+  assert.ok(s.zones.some(z => z.kind === 'unsafe'), 'rain surge keeps the unsafe area');
+  const hazard = hazardFor(graph, s.zones);
+  for (const v of s.vehicles) {
+    if (!v.route || v.status === 'available' || v.status === 'held') continue;
+    const ahead = remainingEdges(v.route, v.progress);
+    const dry = ahead.findIndex(e => hazard[e] !== Infinity);
+    assert.ok(dry < 0 || ahead.slice(dry).every(e => hazard[e] !== Infinity), `${v.id} plans no drive into the unsafe or flooded core`);
+  }
+  for (const r of s.requests) {
+    if (distanceKm(r.coordinate, zone!.center) < zone!.floodRadiusKm && r.delivered < r.quantity && r.unmet > 0) assert.match(r.unmetReason, /humanitarian corridor/);
+  }
+  s = tickN(s, 120);
+  assertInvariants(s);
 });
 
 test('full run delivers everything reachable', () => {

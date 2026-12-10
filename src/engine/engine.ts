@@ -22,7 +22,8 @@ export type Command =
   | { type: 'bridgeClosure'; id: string }
   | { type: 'depotShortage'; id: string }
   | { type: 'rainSurge'; id: string }
-  | { type: 'sosRequest'; id: string };
+  | { type: 'sosRequest'; id: string }
+  | { type: 'unsafeArea'; id: string };
 
 const MAX_EVENTS = 400;
 
@@ -42,6 +43,7 @@ export function apply(state: OperationState, cmd: Command, ctx: Ctx): OperationS
     case 'depotShortage': depotShortage(s); break;
     case 'rainSurge': rainSurge(s, ctx); break;
     case 'sosRequest': sosRequest(s); break;
+    case 'unsafeArea': unsafeArea(s, ctx); break;
   }
   s.revision++;
   return s;
@@ -220,6 +222,42 @@ function bridgeClosure(s: OperationState, ctx: Ctx) {
   closeRoadAt(s, ctx, point, 0.45, 'Bridge closure', 'Flyover deck closed for inspection after waterlogging');
 }
 
+// Conflict: hostilities reported across the busiest active corridor. Relief convoys are
+// barred from the core (impassable) and slowed in a caution ring; shelters inside are held
+// for a negotiated humanitarian corridor instead of sending a vehicle into danger.
+function unsafeArea(s: OperationState, ctx: Ctx) {
+  if (s.disruptions.unsafe) return;
+  const g = ctx.graph;
+  const active = s.vehicles
+    .filter(v => v.status === 'en_route' && v.route)
+    .map(v => ({ v, r: s.requests.find(r => r.id === s.deliveries.find(d => d.id === v.deliveryId)?.requestId)! }))
+    .filter(x => x.r)
+    .sort((a, b) => priorityScore(s, b.r) - priorityScore(s, a.r));
+  let point: Coordinate | null = null;
+  for (const { v } of active) {
+    const edges = remainingEdges(v.route!, v.progress);
+    if (edges.length < 10) continue;
+    const e = edges[Math.floor(edges.length * 0.55)];
+    point = [g.midLon[e], g.midLat[e]];
+    break;
+  }
+  point ??= s.theatre.fallbackClosure;
+  const near = nearestEdge(g, point, 0.3);
+  const name = near >= 0 ? roadLabel(g, g.road[near]) : s.theatre.name;
+  const zone = { id: `UZ-${++s.seq}`, name, center: point, riskRadiusKm: 1.1, floodRadiusKm: 0.7, kind: 'unsafe' as const };
+  s.zones = [...s.zones, zone];
+  s.disruptions.unsafe = true;
+  const hazard = hazardFor(g, s.zones);
+  const affected = s.vehicles.filter(v => v.route && v.status !== 'available' && remainingEdges(v.route, v.progress).some(e => hazard[e] === Infinity));
+  const inside = s.requests.filter(r => distanceKm(r.coordinate, point!) < zone.floodRadiusKm && r.delivered < r.quantity);
+  log(s, {
+    agent: 'Coordinator', kind: 'alert', severity: 'critical',
+    title: `Unsafe area declared near ${name}`,
+    detail: `Hostilities reported (simulated). Relief convoys barred within ${zone.floodRadiusKm} km; roads up to ${zone.riskRadiusKm} km away are driven with caution. ${affected.length ? `Vehicles to re-plan: ${affected.map(v => v.id).join(', ')}.` : 'No active vehicle crosses it.'}${inside.length ? ` Shelters inside: ${inside.map(r => r.shelter).join(', ')}.` : ''}`,
+  });
+  s.cycleRequested = `Unsafe area near ${name}`;
+}
+
 function depotShortage(s: OperationState) {
   const byReserved = [...s.depots].sort((a, b) =>
     s.reservations.filter(r => r.depotId === b.id).reduce((x, r) => x + r.quantity, 0) -
@@ -243,12 +281,12 @@ function depotShortage(s: OperationState) {
 function rainSurge(s: OperationState, ctx: Ctx) {
   const rain = 88;
   s.weather = weatherFor(rain);
-  s.zones = zonesFor(rain, s.theatre.lakes);
+  s.zones = [...zonesFor(rain, s.theatre.lakes), ...s.zones.filter(z => z.kind === 'unsafe')];
   s.disruptions.surge = true;
   const hazard = hazardFor(ctx.graph, s.zones);
   let flooded = 0;
   for (let e = 0; e < hazard.length; e++) if (hazard[e] === Infinity) flooded++;
-  const names = s.zones.filter(z => z.floodRadiusKm > 0).map(z => z.name);
+  const names = s.zones.filter(z => z.floodRadiusKm > 0 && z.kind !== 'unsafe').map(z => z.name);
   log(s, {
     agent: 'Weather', kind: 'alert', severity: 'critical',
     title: `Rainfall surge: ${rain} mm/h`,
@@ -365,7 +403,7 @@ function validateTrips(s: OperationState, ctx: Ctx, trigger: string) {
       const ahead = dry < 0 ? [] : edges.slice(dry);
       const zone = ahead.some(e => hazard[e] === Infinity) ? floodedZoneFor(s, g, ahead) : null;
       if (closure) cause = closure.label;
-      else if (zone) cause = `Flooding near ${zone.name}`;
+      else if (zone) cause = zone.kind === 'unsafe' ? `Unsafe area near ${zone.name}` : `Flooding near ${zone.name}`;
     }
     if (!cause) continue;
 
@@ -502,6 +540,12 @@ function allocate(s: OperationState, ctx: Ctx, r: ReliefRequest) {
     });
     const reachable = options.filter(o => o.route);
     if (reachable.length === 0) {
+      const unsafe = s.zones.find(z => z.kind === 'unsafe' && distanceKm(z.center, r.coordinate) < z.floodRadiusKm);
+      if (unsafe) {
+        r.unmet = remaining; r.unmetReason = 'inside an unsafe area: awaiting a humanitarian corridor';
+        log(s, { agent: 'Routing', kind: 'alert', severity: 'critical', title: `${r.shelter} inside unsafe area`, detail: `No convoy is sent into reported hostilities. ${fmtQty(item, remaining)} held; request a negotiated humanitarian corridor or a pause in fighting, then re-plan.` });
+        return;
+      }
       r.unmet = remaining; r.unmetReason = 'no safe road route from any depot';
       log(s, { agent: 'Routing', kind: 'alert', severity: 'critical', title: `${r.shelter} unreachable by road`, detail: `All depot routes cross closures or flooded roads. ${fmtQty(item, remaining)} unmet; recommend boat team or air drop.` });
       return;
