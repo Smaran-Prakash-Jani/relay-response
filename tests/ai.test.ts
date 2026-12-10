@@ -97,3 +97,9 @@ test('rate limiter: windows reset, retry time counts down, and the client map st
   assert.equal(limit('a', 1000), 0, 'a new window starts after windowMs');
   for (const c of ['b', 'c', 'd', 'e']) assert.equal(limit(c, 1000), 0, 'new clients still admitted when the map is full');
 });
+
+test('hosted without a model key: the AI is reported unavailable instead of failing on every call', async () => {
+  const hosted = { VERCEL: '1', VERCEL_OIDC_TOKEN: 'oidc-token' };
+  assert.deepEqual((await handleAi({ task: 'status' }, hosted)).json, { available: false, kind: 'none', model: null });
+  assert.equal(((await handleAi({ task: 'status' }, { ...hosted, RELAY_AI: 'gateway' })).json as { kind: string }).kind, 'gateway', 'the OIDC gateway is opt-in');
+});

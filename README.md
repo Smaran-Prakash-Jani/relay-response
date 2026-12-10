@@ -123,7 +123,7 @@ npm run build          # static build + /api/ai function for Vercel
 gcloud run deploy relay --source . --region asia-south1 --allow-unauthenticated
 ```
 
-**AI.** Set `GEMINI_API_KEY` (a [Google AI Studio](https://aistudio.google.com/apikey) key; the free tier is enough) and RELAY calls Gemini through Google's OpenAI-compatible endpoint; `RELAY_GEMINI_MODEL` picks the model (default `gemini-flash-latest`). Alternatively set `AI_GATEWAY_API_KEY` or use Vercel OIDC for the Vercel AI Gateway (`RELAY_HOSTED_MODEL`). Locally, with [Ollama](https://ollama.com) running and `qwen3.5:2b` pulled, the dev server connects automatically (`RELAY_MODEL` and `OLLAMA_URL` override the defaults). Without a model the app runs fully on the deterministic agents and says so in the header.
+**AI.** Set `GEMINI_API_KEY` (a [Google AI Studio](https://aistudio.google.com/apikey) key; the free tier is enough) and RELAY calls Gemini through Google's OpenAI-compatible endpoint; `RELAY_GEMINI_MODEL` picks the model (default `gemini-flash-latest`). Alternatively set `AI_GATEWAY_API_KEY` (or `RELAY_AI=gateway` to use the deployment's Vercel OIDC token) for the Vercel AI Gateway (`RELAY_HOSTED_MODEL`). Locally, with [Ollama](https://ollama.com) running and `qwen3.5:2b` pulled, the dev server connects automatically (`RELAY_MODEL` and `OLLAMA_URL` override the defaults). Without a model the app runs fully on the deterministic agents and says so in the header.
 
 ## Data and honesty
 

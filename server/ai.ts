@@ -22,14 +22,15 @@ const BRIEF_SCHEMA = { type: 'object', properties: { brief: { type: 'string' } }
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 
 /**
- * Which model to call, in order: Gemini (GEMINI_API_KEY), Vercel AI Gateway (key or OIDC token),
- * then a local Ollama model in development. RELAY_AI=off disables the model; RELAY_AI=local forces Ollama.
+ * Which model to call, in order: Gemini (GEMINI_API_KEY), Vercel AI Gateway (AI_GATEWAY_API_KEY, or the
+ * deployment's OIDC token with RELAY_AI=gateway, since that needs gateway credits), then a local Ollama model
+ * in development. RELAY_AI=off disables the model; RELAY_AI=local forces Ollama.
  */
 function provider(env: Env, oidc?: string) {
   if (env.RELAY_AI === 'off') return null;
   if (env.RELAY_AI !== 'local') {
     if (env.GEMINI_API_KEY) return { kind: 'gemini' as const, url: GEMINI_URL, key: env.GEMINI_API_KEY, model: env.RELAY_GEMINI_MODEL || 'gemini-flash-latest' };
-    const gatewayKey = env.AI_GATEWAY_API_KEY || oidc || env.VERCEL_OIDC_TOKEN;
+    const gatewayKey = env.AI_GATEWAY_API_KEY || (env.RELAY_AI === 'gateway' ? oidc || env.VERCEL_OIDC_TOKEN : undefined);
     if (gatewayKey) return { kind: 'gateway' as const, url: 'https://ai-gateway.vercel.sh/v1/chat/completions', key: gatewayKey, model: env.RELAY_HOSTED_MODEL || 'openai/gpt-4.1-mini' };
   }
   if (env.VERCEL) return null; // no local model exists on a hosted deployment
