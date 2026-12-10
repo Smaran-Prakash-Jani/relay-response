@@ -1,6 +1,6 @@
 import {
   Activity, Bot, CloudRainWind, Construction, LayoutDashboard, ListChecks, PackageX, Pause, Play, RotateCcw,
-  ShieldAlert, Siren, Truck, Warehouse, Zap,
+  Clapperboard, ShieldAlert, Siren, Square, Truck, Warehouse, X, Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { aiBrief, aiPlan, aiStatus, ruleBrief, type AiStatus } from './ai/client';
@@ -8,7 +8,7 @@ import { IndiaPanel, RainTimeline } from './components/IndiaPanel';
 import { MapView, type MapMode } from './components/MapView';
 import { hotspots, loadForecast, type Forecast, type RainScenario } from './weather/india';
 import {
-  ActivityView, AgentStrip, BriefCard, DeliveriesTable, FleetView, Kpis, PriorityRequests, RequestsView,
+  ActivityView, AgentStrip, AutonomyLedger, BriefCard, DeliveriesTable, FleetView, Kpis, PriorityRequests, RequestsView,
   RevisionCard, SupplyView, Timeline, clock,
 } from './components/panels';
 import { apply, needOf, type Command } from './engine/engine';
@@ -37,6 +37,8 @@ export default function App() {
   const bundledGraph = useRef<Graph | null>(null);
   const seedRef = useRef<TheatreSeed>(BENGALURU_SEED);
   const deployAbort = useRef<AbortController | null>(null);
+  const pilot = useRef(0);
+  const [caption, setCaption] = useState<{ step: number; total: number; title: string; text: string } | null>(null);
   const [deploying, setDeploying] = useState<{ name: string; done: number; total: number; error?: string } | null>(null);
   const [started, setStarted] = useState(false);
   const [playing, setPlaying] = useState(true);
@@ -187,16 +189,79 @@ export default function App() {
       const timeout = AbortSignal.timeout(90_000);
       const signal = AbortSignal.any ? AbortSignal.any([ctrl.signal, timeout]) : ctrl.signal;
       const { graph: g, seed } = await loadTheatre(target, 30 + target.peak * 3, signal, (done, total) => setDeploying({ name: target.name, done, total }));
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted) return false;
       setDeploying(null);
       enterTheatre(g, seed);
+      return true;
     } catch (e) {
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted) return false;
       setDeploying({ name: target.name, done: 0, total: 0, error: e instanceof Error ? e.message : 'could not load map data' });
+      return false;
     }
   };
   const disrupt = (type: 'bridgeClosure' | 'depotShortage' | 'rainSurge' | 'sosRequest' | 'unsafeArea') => send({ type, id: uid() });
   const closeRoad = (c: Coordinate) => send({ type: 'closeRoadAt', id: uid(), coordinate: c });
+
+  // Autopilot: plays the whole story hands-free with captions. Only the disasters are scripted;
+  // every allocation, route and re-plan is still made by the agents in real time.
+  const latest = useRef({ start, disrupt, deployTo, openBundled, spots });
+  latest.current = { start, disrupt, deployTo, openBundled, spots };
+  const stopPilot = () => { pilot.current++; setCaption(null); };
+  const autopilot = async () => {
+    const run = ++pilot.current;
+    const alive = () => pilot.current === run;
+    const sleep = (ms: number) => new Promise(r => window.setTimeout(r, ms));
+    const hold = async (ms: number) => { const end = Date.now() + ms; while (alive() && Date.now() < end) await sleep(200); return alive(); };
+    const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (alive() && Date.now() < end && !ok()) await sleep(250); return alive(); };
+    const say = (step: number, title: string, text: string) => {
+      if (!alive()) return;
+      setCaption({ step, total: STEPS, title, text });
+      // Keep the map in view: the story happens there.
+      window.setTimeout(() => document.querySelector('.map-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+    };
+    const STEPS = 8;
+    if (location.hash !== '#overview') location.hash = 'overview';
+    setView('overview');
+
+    setMapMode('india'); setRainScenario('cyclone'); setHour(0); setRainPlaying(true);
+    say(1, 'India flood watch', 'Live 48-hour Open-Meteo rain forecast for all of India. A simulated Bay of Bengal cyclone makes landfall near Chennai, and states light up as rainfall crosses IMD thresholds.');
+    if (!await hold(9000)) return;
+
+    const top = latest.current.spots[0];
+    say(2, `Deploy the swarm to ${top?.name ?? 'the worst-hit city'}`, 'RELAY builds a live operation from OpenStreetMap in seconds: real roads become the routing graph, real schools and halls become shelters, real lakes and rivers become flood zones.');
+    const ok = top ? await latest.current.deployTo(top) : false;
+    if (!alive()) return;
+    if (!ok) {
+      say(2, 'Offline fallback', 'Live map data is unreachable from here, so RELAY switches to its bundled Bengaluru East theatre.');
+      latest.current.openBundled();
+    }
+    if (!await hold(3500)) return;
+
+    say(3, 'Six agents take over', 'Weather, Demand, Supply, Routing, Dispatch and Coordinator plan the first cycle. The AI ranks needs; code checks stock, capacity and flood safety before any vehicle moves.');
+    latest.current.start();
+    if (!await until(() => stateRef.current.deliveries.some(d => d.status === 'en_route'), 25000)) return;
+    if (!await hold(7000)) return;
+
+    latest.current.disrupt('bridgeClosure');
+    say(4, 'A bridge closes', "A bridge ahead of a loaded truck closes. Routing re-plans from the truck's current position and shows its evidence: before and after ETA, rejected paths, checks passed.");
+    if (!await hold(9000)) return;
+
+    latest.current.disrupt('rainSurge');
+    say(5, 'Lakes overflow', 'Rainfall surges to 88 mm/h. Flooded roads become impassable; every route through them is revised, or the vehicle holds and escalates.');
+    if (!await hold(9000)) return;
+
+    latest.current.disrupt('unsafeArea');
+    say(6, 'Conflict: unsafe area', 'Hostilities are reported across a busy corridor. Relief convoys are barred, vehicles route around it, and shelters inside wait for a negotiated humanitarian corridor.');
+    if (!await hold(9000)) return;
+
+    latest.current.disrupt('sosRequest');
+    say(7, 'Hospital SOS', 'A hospital needs 150 trauma kits. The swarm sends what exists and reports the exact shortfall instead of pretending.');
+    if (!await hold(9000)) return;
+
+    say(8, 'No human dispatched a vehicle', 'Every allocation, route and re-plan was made by the agents and passed the safety gate. The autonomy ledger counts it; the Activity log shows every decision.');
+    if (!await hold(12000)) return;
+    setCaption(null);
+  };
 
   if (loadError) return <div className="loading">Could not load the road graph: {loadError}</div>;
 
@@ -231,6 +296,10 @@ export default function App() {
             <h1 key={state.theatre.id}><SplitText text={`${state.theatre.name} `} /><SplitText className="accent" text="flood relief swarm" delay={0.35} /></h1>
           </div>
           <div className="controls">
+            <button className={`btn ${caption ? 'pilot-on' : ''}`} onClick={() => (caption ? stopPilot() : void autopilot())} disabled={!graph}
+              title="Play the whole story hands-free: cyclone, live city deployment, bridge closure, flood, conflict and SOS">
+              {caption ? <Square size={14} /> : <Clapperboard size={15} />}{caption ? 'Stop autopilot' : 'Autopilot'}
+            </button>
             <button className="btn primary" onClick={start} disabled={!graph || thinking}>
               <Zap size={15} />{!started ? 'Start operation' : thinking ? 'Coordinating…' : 'Re-plan now'}
             </button>
@@ -245,7 +314,7 @@ export default function App() {
               <input type="checkbox" checked={aiOn && ai.available} disabled={!ai.available} onChange={e => setAiOn(e.target.checked)} />
               <Bot size={15} />{aiLabel}
             </label>
-            <button className="btn icon" onClick={reset} aria-label="Reset scenario" title="Reset scenario"><RotateCcw size={15} /></button>
+            <button className="btn icon" onClick={() => { stopPilot(); reset(); }} aria-label="Reset scenario" title="Reset scenario"><RotateCcw size={15} /></button>
           </div>
         </header>
 
@@ -261,6 +330,7 @@ export default function App() {
 
         {view === 'overview' && (
           <>
+            {started && <AutonomyLedger s={state} />}
             <Kpis s={state} />
             <AgentStrip s={state} thinking={thinking} />
             <div className="grid">
@@ -305,6 +375,14 @@ export default function App() {
           routing ignores turn restrictions and real-time flood passability. Language-model output is advisory: stock, capacity and road-safety checks are enforced in code.
         </p>
       </main>
+      {caption && (
+        <div className="pilot" role="status" aria-live="polite">
+          <span className="pilot-step mono">{caption.step}/{caption.total}</span>
+          <div className="pilot-body"><b>{caption.title}</b><span>{caption.text}</span></div>
+          <div className="pilot-dots" aria-hidden>{Array.from({ length: caption.total }, (_, i) => <i key={i} className={i < caption.step ? 'on' : ''} />)}</div>
+          <button className="btn icon" onClick={stopPilot} aria-label="Stop autopilot" title="Stop autopilot"><X size={14} /></button>
+        </div>
+      )}
     </div>
   );
 }

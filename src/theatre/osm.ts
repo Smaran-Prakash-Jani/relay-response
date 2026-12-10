@@ -213,12 +213,13 @@ export function seedFromTiles(target: TheatreTarget, data: TileData, graph: Grap
   const inner = (c: Coordinate) => c[0] > bounds[0][0] + 0.004 && c[0] < bounds[1][0] - 0.004 && c[1] > bounds[0][1] + 0.004 && c[1] < bounds[1][1] - 0.004;
 
   // Flood zones: the largest named water bodies, plus points sampled along rivers.
-  // Lakes flood at 70 mm/h; alternate river crossings flood at 80 so a surge cuts some bridges, not all.
+  // A surge floods the two largest lakes and one river crossing, so it cuts some roads, not the whole city.
   const zones: Lake[] = [];
   for (const wb of [...data.water].sort((a, b) => b.areaKm2 - a.areaKm2)) {
     if (zones.length >= 5) break;
     if (zones.some(z => distanceKm(z.center, wb.center) < 0.8)) continue;
-    zones.push({ name: wb.name, center: wb.center, radiusKm: Math.max(0.18, Math.min(0.9, Math.sqrt(wb.areaKm2 / Math.PI))), floodsAt: 70 });
+    // Like the Bengaluru theatre, only the two largest lakes overflow in a surge; the rest slow traffic.
+    zones.push({ name: wb.name, center: wb.center, radiusKm: Math.max(0.18, Math.min(0.9, Math.sqrt(wb.areaKm2 / Math.PI))), floodsAt: zones.length < 2 ? 70 : 999 });
   }
   let riverPoints = 0;
   for (const r of data.rivers) {
@@ -226,7 +227,7 @@ export function seedFromTiles(target: TheatreTarget, data: TileData, graph: Grap
     for (let i = 1; i < r.coords.length && zones.length < 12; i++) {
       acc += distanceKm(r.coords[i - 1], r.coords[i]);
       if (acc > 1.4 && inner(r.coords[i]) && !zones.some(z => distanceKm(z.center, r.coords[i]) < 1)) {
-        zones.push({ name: `${r.name} river`, center: r.coords[i], radiusKm: 0.3, floodsAt: riverPoints++ % 2 === 0 ? 80 : 100 });
+        zones.push({ name: `${r.name} river`, center: r.coords[i], radiusKm: 0.3, floodsAt: riverPoints++ === 0 ? 80 : 999 });
         acc = 0;
       }
     }

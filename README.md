@@ -22,6 +22,8 @@ In every theatre, six specialised agents watch the weather, triage shelter reque
 
 ## 90-second demo
 
+Press **Autopilot** to play the whole story hands-free with captions (about 90 seconds). Only the disasters are scripted: every allocation, route and re-plan is made live by the agents, and the **autonomy ledger** above the KPIs counts it from the audit log (cycles, agent decisions, dispatches, safety checks passed and caught, unsafe paths rejected, AI rankings corrected by code). To drive it yourself:
+
 0. **India flood watch.** Press play on the rain timeline, switch to *Cyclone sim* and watch Tamil Nadu, Andhra Pradesh and Karnataka light up. Pick Chennai and **Deploy swarm**: roads, shelters and flood zones load live from OpenStreetMap (or use the Bengaluru East demo theatre offline).
 1. **Start operation.** Cycle 1: the AI Coordinator ranks 10 shelter needs and Supply compares depots by route ETA. Dispatch sends 8 vehicles and queues reservations for the rest.
 2. **Bridge closure.** The busiest major road ahead of the most critical vehicle closes. Routing re-plans from the vehicle's current position. The *Route revision* card shows before/after ETA, the rejected options and the constraint checks.

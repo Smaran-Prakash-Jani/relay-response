@@ -1,7 +1,7 @@
 """Compact the OpenStreetMap assets in ../relay-map-assets for the browser.
 
-Writes public/data/graph.bin (routing graph, largest connected component),
-public/data/graph-names.json, public/data/roads.geojson and water.geojson.
+Writes public/data/graph.bin (routing graph, largest connected component) and
+public/data/graph-names.json. The map draws roads and water from OpenFreeMap vector tiles.
 Run: python3 -I scripts/build_data.py <assets-dir> <out-dir>
 """
 import json, struct, sys
@@ -66,13 +66,4 @@ with open(out / 'graph.bin', 'wb') as f:
         f.write(arr.tobytes())
 (out / 'graph-names.json').write_text(json.dumps({'names': names, 'classes': CLASSES, 'attribution': '© OpenStreetMap contributors (ODbL 1.0)'}, separators=(',', ':')))
 
-def rnd(c):
-    return [round(c[0], 5), round(c[1], 5)] if isinstance(c[0], (int, float)) else [rnd(x) for x in c]
-
-roads = json.loads((src / 'roads.geojson').read_text())
-feats = [{'type': 'Feature', 'properties': {'c': cls(f['properties'].get('highway'))}, 'geometry': {'type': f['geometry']['type'], 'coordinates': rnd(f['geometry']['coordinates'])}} for f in roads['features']]
-(out / 'roads.geojson').write_text(json.dumps({'type': 'FeatureCollection', 'features': feats}, separators=(',', ':')))
-water = json.loads((src / 'water.geojson').read_text())
-wf = [{'type': 'Feature', 'properties': {'n': f['properties'].get('name') or ''}, 'geometry': {'type': f['geometry']['type'], 'coordinates': rnd(f['geometry']['coordinates'])}} for f in water['features']]
-(out / 'water.geojson').write_text(json.dumps({'type': 'FeatureCollection', 'features': wf}, separators=(',', ':')))
 print('nodes', len(best), 'edges', len(e_from), 'shape', len(s_lon), 'roads', len(road_name), 'names', len(names))

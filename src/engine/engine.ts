@@ -2,7 +2,7 @@
 // Every state change goes through apply(), which is pure (returns a new state).
 import {
   type Graph, distanceKm, edgeCoords, findRoute, nearestEdge, positionAlong, remainingCoordinates,
-  remainingEdges, remainingRoads, roadLabel,
+  remainingEdges, remainingRoads, roadLabel, roadsAhead,
 } from './graph';
 import { PRIORITY_WEIGHT, weatherFor, zonesFor } from './scenario';
 import {
@@ -52,6 +52,8 @@ export function apply(state: OperationState, cmd: Command, ctx: Ctx): OperationS
 // ───────────────────────── helpers ─────────────────────────
 
 function log(s: OperationState, ev: Omit<ActivityEvent, 'id' | 't' | 'cycle'>) {
+  // A standing alert (same title and detail as one already in the recent log) is not repeated every cycle.
+  if (ev.kind === 'alert' && s.events.slice(-60).some(e => e.title === ev.title && e.detail === ev.detail)) return;
   s.events.push({ ...ev, id: `EV-${++s.seq}`, t: s.clock, cycle: s.cycle });
   if (s.events.length > MAX_EVENTS) s.events.splice(0, s.events.length - MAX_EVENTS);
 }
@@ -396,7 +398,7 @@ function validateTrips(s: OperationState, ctx: Ctx, trigger: string) {
     else if (v.route) {
       const roads = remainingRoads(v.route, v.progress);
       const edges = remainingEdges(v.route, v.progress);
-      const closure = roads.some(r => blocked.has(r)) ? closureFor(s, roads) : undefined;
+      const closure = roadsAhead(roads, blocked).some(r => blocked.has(r)) ? closureFor(s, roads) : undefined;
       // A vehicle already inside a flooded area is driving out of it: only flag
       // flooded segments that lie ahead, after it has reached dry road.
       const dry = edges.findIndex(e => hazard[e] !== Infinity);
@@ -418,6 +420,8 @@ function validateTrips(s: OperationState, ctx: Ctx, trigger: string) {
       continue;
     }
     const r = s.requests.find(x => x.id === delivery.requestId)!;
+    // A held vehicle that is still cut off stays held quietly: no duplicate revision or alert.
+    if (v.status === 'held' && !next) continue;
     const rejected: RouteRevision['rejected'] = [];
     if (v.route && v.status !== 'held') rejected.push({ label: 'Current route', minutes: Math.round(beforeMinutes), reason: cause });
     const unsafe = findRoute(g, v.coordinate, to, { blockedRoads: blocked, hazard, ignoreHazard: true });
@@ -429,7 +433,7 @@ function validateTrips(s: OperationState, ctx: Ctx, trigger: string) {
       }
     }
     const checks: Check[] = next ? [
-      { label: 'Avoids every active closure', pass: !next.roads.some(x => blocked.has(x)) },
+      { label: 'Avoids every active closure', pass: !roadsAhead(next.roads, blocked).some(x => blocked.has(x)), detail: blocked.has(next.roads[0]) ? 'Backs out of the closed stretch first' : undefined },
       { label: 'No flooded road segments', pass: !next.edges.some(e => hazard[e] === Infinity) },
       { label: 'Follows the OSM road graph', pass: next.edges.length > 0 || next.distanceKm < 0.5 },
       { label: 'Cargo and vehicle unchanged', pass: true, detail: `${fmtQty(delivery.item, delivery.quantity)} on ${v.id}` },
@@ -609,6 +613,24 @@ function commitDelivery(s: OperationState, ctx: Ctx, r: ReliefRequest, depot: De
 }
 
 // ───────────────────────── selectors ─────────────────────────
+
+/** Proof of autonomy, counted from the audit log: what the agents decided and what the safety gate checked. */
+export function autonomyLedger(s: OperationState) {
+  let checksPassed = 0, checksCaught = 0;
+  for (const e of s.events) for (const c of e.checks ?? []) { if (c.pass) checksPassed++; else checksCaught++; }
+  const ai = s.events.filter(e => e.kind === 'ai');
+  return {
+    cycles: s.cycle,
+    decisions: s.events.filter(e => e.kind === 'decision').length,
+    dispatches: s.deliveries.length,
+    checksPassed,
+    checksCaught,
+    reroutes: s.revisions.length,
+    rejectedPaths: s.revisions.reduce((a, r) => a + r.rejected.length, 0),
+    aiRankings: ai.length,
+    aiCorrections: ai.filter(e => e.checks?.some(c => !c.pass)).length,
+  };
+}
 
 export function metrics(s: OperationState) {
   const active = s.deliveries.filter(d => d.status !== 'delivered');

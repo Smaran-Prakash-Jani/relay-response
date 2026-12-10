@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseGraph, findRoute, distanceKm, remainingEdges } from '../src/engine/graph';
-import { apply, blockedRoads, hazardFor, committed, metrics, type Command } from '../src/engine/engine';
+import { apply, autonomyLedger, blockedRoads, hazardFor, committed, metrics, type Command } from '../src/engine/engine';
 import { createScenario } from '../src/engine/scenario';
 import { ITEMS, type OperationState } from '../src/engine/types';
 
@@ -139,6 +139,18 @@ test('full run delivers everything reachable', () => {
   }
   const m = metrics(s);
   assert.equal(m.fulfilled, s.requests.length, `fulfilled ${m.fulfilled}/${s.requests.length}`);
+});
+
+test('autonomy ledger counts agent work from the audit log', () => {
+  let s = createScenario();
+  assert.deepEqual(autonomyLedger(s), { cycles: 0, decisions: 0, dispatches: 0, checksPassed: 0, checksCaught: 0, reroutes: 0, rejectedPaths: 0, aiRankings: 0, aiCorrections: 0 });
+  s = tickN(coordinate(s), 3);
+  s = coordinate(run(s, { type: 'bridgeClosure' }));
+  const l = autonomyLedger(s);
+  assert.ok(l.cycles >= 2 && l.decisions > 0 && l.checksPassed > 0);
+  assert.equal(l.dispatches, s.deliveries.length);
+  assert.equal(l.reroutes, s.revisions.length);
+  assert.ok(l.rejectedPaths >= l.reroutes, 'every revision rejects at least the current route');
 });
 
 test('event ids stay unique', () => {

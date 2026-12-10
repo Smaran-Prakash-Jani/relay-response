@@ -1,10 +1,10 @@
 import {
   Activity, ArrowRight, BrainCircuit, CircleCheck, CircleX, CloudRain, Network, Package, Route as RouteIcon,
-  Sparkles, Truck, Users, Warehouse,
+  ShieldCheck, Sparkles, Truck, Users, Warehouse,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { useMemo, useState } from 'react';
-import { available, committed, metrics, priorityScore, requestStatus, reservedAt } from '../engine/engine';
+import { autonomyLedger, available, committed, metrics, priorityScore, requestStatus, reservedAt } from '../engine/engine';
 import { ITEMS, ITEM_KEYS, type ActivityEvent, type AgentName, type Check, type OperationState } from '../engine/types';
 import { AnimatedItem, CountUp, SpotlightCard } from '../ui/bits';
 
@@ -22,6 +22,29 @@ const AGENT_ROLE: Record<AgentName, string> = {
   Dispatch: 'Vehicles & drops',
   Coordinator: 'Plans, checks, AI',
 };
+
+export function AutonomyLedger({ s }: { s: OperationState }) {
+  const l = autonomyLedger(s);
+  const items = [
+    { value: l.cycles, label: 'coordination cycles' },
+    { value: l.decisions, label: 'agent decisions' },
+    { value: l.dispatches, label: 'dispatches, all chosen by agents' },
+    { value: l.checksPassed, label: 'safety checks passed' },
+    { value: l.checksCaught, label: 'caught and corrected', tone: l.checksCaught ? 'warn' : '' },
+    { value: l.rejectedPaths, label: 'unsafe paths rejected' },
+    { value: l.aiRankings, label: `AI rankings${l.aiCorrections ? ` · ${l.aiCorrections} corrected by code` : ''}` },
+  ];
+  return (
+    <section className="ledger" aria-label="Autonomy ledger: counts from the audit log">
+      <span className="ledger-title"><ShieldCheck size={14} />Autonomy ledger</span>
+      <ul>
+        {items.map(i => (
+          <li key={i.label} className={i.tone}><b className="mono"><CountUp value={i.value} /></b><span>{i.label}</span></li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 export function Kpis({ s }: { s: OperationState }) {
   const m = metrics(s);

@@ -206,6 +206,9 @@ function astar(g: Graph, origin: number, target: number, opts: RouteOptions): nu
   const blocked = opts.blockedRoads;
   const hazard = opts.ignoreHazard ? undefined : opts.hazard;
   const originTrapped = hazard ? escapeOnly(g, origin, hazard) : false;
+  // A vehicle already on a closed stretch may back out of it slowly; nobody may enter one.
+  const exiting = new Set<number>();
+  if (blocked) for (let i = g.outStart[origin]; i < g.outStart[origin + 1]; i++) if (blocked.has(g.road[g.outEdges[i]])) { exiting.add(origin); break; }
   const cost = new Map<number, number>([[origin, 0]]);
   const prevEdge = new Map<number, number>();
   const closed = new Set<number>();
@@ -223,8 +226,10 @@ function astar(g: Graph, origin: number, target: number, opts: RouteOptions): nu
     const base = cost.get(node)!;
     for (let i = g.outStart[node]; i < g.outStart[node + 1]; i++) {
       const e = g.outEdges[i];
-      if (blocked?.has(g.road[e])) continue;
+      const closedEdge = !!blocked?.has(g.road[e]);
+      if (closedEdge && !exiting.has(node)) continue;
       let mult = hazard ? hazard[e] : 1;
+      if (closedEdge) mult = Math.max(mult, 6);
       if (mult === Infinity) {
         // A vehicle already inside a flooded area may drive out slowly, never through.
         if (!originTrapped) continue;
@@ -235,6 +240,7 @@ function astar(g: Graph, origin: number, target: number, opts: RouteOptions): nu
       if (candidate < (cost.get(next) ?? Infinity)) {
         cost.set(next, candidate);
         prevEdge.set(next, e);
+        if (closedEdge) exiting.add(next); else exiting.delete(next);
         heap.push(next, candidate + h(next));
       }
     }
@@ -338,6 +344,12 @@ export function remainingRoads(route: Route, progress: number): number[] {
   const out: number[] = [];
   for (let i = 0; i < route.edges.length; i++) if (route.edgeEndKm[i] > km) out.push(route.roads[i]);
   return out;
+}
+
+/** Roads still ahead once a vehicle has left any closed stretch it started on. */
+export function roadsAhead(roads: number[], blocked: Set<number>): number[] {
+  const open = roads.findIndex(r => !blocked.has(r));
+  return open < 0 ? [] : roads.slice(open);
 }
 
 export function remainingEdges(route: Route, progress: number): number[] {
