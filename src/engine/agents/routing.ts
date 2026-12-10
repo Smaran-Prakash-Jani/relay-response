@@ -1,10 +1,10 @@
 // Routing agent: safe road routes, road closures, and re-planning of every active trip.
 import { fmtQty, log, mins, type Ctx } from '../core';
 import {
-  distanceKm, edgeCoords, findRoute, nearestEdge, remainingCoordinates, remainingEdges, remainingRoads, roadLabel, roadsAhead,
+  distanceKm, edgeCoords, findRoute, nearestEdge, remainingCoordinates, remainingEdges, remainingRoads, roadLabel,
 } from '../graph';
-import type { Check, Coordinate, Delivery, OperationState, RouteRevision, Vehicle } from '../types';
-import { priorityScore } from './demand';
+import type { Check, Coordinate, Delivery, OperationState, Route, RouteRevision, Vehicle } from '../types';
+import { comparePriority } from './demand';
 import { floodedZoneFor, hazardFor } from './weather';
 
 /** Every road id under an active closure. */
@@ -14,9 +14,27 @@ export function blockedRoads(s: OperationState) {
   return set;
 }
 
+/** Shared gate for every new route, regardless of which agent requested it. */
+export function routeSafetyChecks(s: OperationState, ctx: Ctx, route: Route): Check[] {
+  const g = ctx.graph;
+  const blocked = blockedRoads(s);
+  const hazard = hazardFor(g, s.zones);
+  const validEdges = route.edges.every(e => Number.isInteger(e) && e >= 0 && e < g.edgeCount);
+  return [
+    { label: 'Route avoids closures', pass: validEdges && route.edges.every(e => !blocked.has(g.road[e])) },
+    { label: 'Route avoids flooded roads', pass: validEdges && route.edges.every(e => Number.isFinite(hazard[e])) },
+    { label: 'Follows the OSM road graph', pass: validEdges && route.edges.every((e, i) => i === 0 || g.from[e] === g.to[route.edges[i - 1]]) && (route.edges.length > 0 || route.distanceKm < 0.05) },
+    { label: 'Route has finite travel time', pass: Number.isFinite(route.minutes) && route.minutes > 0 },
+  ];
+}
+
 /** Fastest road route that avoids closures and flooded edges, slowed through risk zones. Null if none exists. */
 export function routeBetween(s: OperationState, ctx: Ctx, from: Coordinate, to: Coordinate) {
-  return findRoute(ctx.graph, from, to, { blockedRoads: blockedRoads(s), hazard: hazardFor(ctx.graph, s.zones) });
+  // An unverified off-road connector must not be used to escape or enter a core.
+  if (s.zones.some(z => z.floodRadiusKm > 0 &&
+      (distanceKm(from, z.center) < z.floodRadiusKm || distanceKm(to, z.center) < z.floodRadiusKm))) return null;
+  const route = findRoute(ctx.graph, from, to, { blockedRoads: blockedRoads(s), hazard: hazardFor(ctx.graph, s.zones) });
+  return route && routeSafetyChecks(s, ctx, route).every(c => c.pass) ? route : null;
 }
 
 function closureFor(s: OperationState, roads: number[]) {
@@ -70,7 +88,7 @@ export function bridgeClosure(s: OperationState, ctx: Ctx) {
     .filter(v => v.status === 'en_route' && v.route)
     .map(v => ({ v, r: s.requests.find(r => r.id === s.deliveries.find(d => d.id === v.deliveryId)?.requestId)! }))
     .filter(x => x.r)
-    .sort((a, b) => priorityScore(s, b.r) - priorityScore(s, a.r));
+    .sort((a, b) => comparePriority(s, a.r, b.r));
   let point: Coordinate | null = null;
   for (const { v } of active) {
     const edges = remainingEdges(v.route!, v.progress);
@@ -104,15 +122,12 @@ export function validateTrips(s: OperationState, ctx: Ctx) {
     const { to, label, delivery } = destinationOf(s, v);
     let cause = '';
     if (v.status === 'held') cause = 'Retrying held vehicle';
+    else if (s.zones.some(z => z.floodRadiusKm > 0 && (distanceKm(v.coordinate, z.center) < z.floodRadiusKm || distanceKm(to, z.center) < z.floodRadiusKm))) cause = 'Vehicle or destination inside an impassable zone';
     else if (v.route) {
       const roads = remainingRoads(v.route, v.progress);
       const edges = remainingEdges(v.route, v.progress);
-      const closure = roadsAhead(roads, blocked).some(r => blocked.has(r)) ? closureFor(s, roads) : undefined;
-      // A vehicle already inside a flooded area is driving out of it: only flag
-      // flooded segments that lie ahead, after it has reached dry road.
-      const dry = edges.findIndex(e => hazard[e] !== Infinity);
-      const ahead = dry < 0 ? [] : edges.slice(dry);
-      const zone = ahead.some(e => hazard[e] === Infinity) ? floodedZoneFor(s, g, ahead) : null;
+      const closure = roads.some(r => blocked.has(r)) ? closureFor(s, roads) : undefined;
+      const zone = edges.some(e => !Number.isFinite(hazard[e])) ? floodedZoneFor(s, g, edges) : null;
       if (closure) cause = closure.label;
       else if (zone) cause = zone.kind === 'unsafe' ? `Unsafe area near ${zone.name}` : `Flooding near ${zone.name}`;
     }
@@ -142,9 +157,7 @@ export function validateTrips(s: OperationState, ctx: Ctx) {
       }
     }
     const checks: Check[] = next ? [
-      { label: 'Avoids every active closure', pass: !roadsAhead(next.roads, blocked).some(x => blocked.has(x)), detail: blocked.has(next.roads[0]) ? 'Backs out of the closed stretch first' : undefined },
-      { label: 'No flooded road segments', pass: !next.edges.some(e => hazard[e] === Infinity) },
-      { label: 'Follows the OSM road graph', pass: next.edges.length > 0 || next.distanceKm < 0.5 },
+      ...routeSafetyChecks(s, ctx, next),
       { label: 'Cargo and vehicle unchanged', pass: true, detail: `${fmtQty(delivery.item, delivery.quantity)} on ${v.id}` },
     ] : [{ label: 'Safe road route exists', pass: false, detail: 'Every path is closed or flooded' }];
     const revision: RouteRevision = {

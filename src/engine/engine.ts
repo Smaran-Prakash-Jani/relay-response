@@ -10,8 +10,8 @@
 import { coordinate, unsafeArea, type AiPlan } from './agents/coordinator';
 import { sosRequest } from './agents/demand';
 import { tick } from './agents/dispatch';
-import { bridgeClosure, closeRoadAt, reopen } from './agents/routing';
-import { depotShortage } from './agents/supply';
+import { bridgeClosure, closeRoadAt, reopen, validateTrips } from './agents/routing';
+import { depotShortage, validateReservations } from './agents/supply';
 import { rainSurge } from './agents/weather';
 import type { Ctx } from './core';
 import type { Coordinate, OperationState } from './types';
@@ -41,7 +41,6 @@ export function apply(state: OperationState, cmd: Command, ctx: Ctx): OperationS
   const s = structuredClone(state);
   if ('id' in cmd) {
     s.applied.push(cmd.id);
-    if (s.applied.length > 300) s.applied.splice(0, s.applied.length - 300);
   }
   switch (cmd.type) {
     case 'tick': tick(s, ctx, cmd.minutes); break;
@@ -54,6 +53,13 @@ export function apply(state: OperationState, cmd: Command, ctx: Ctx): OperationS
     case 'sosRequest': sosRequest(s); break;
     case 'unsafeArea': unsafeArea(s, ctx); break;
   }
+  // Safety and stock invariants must hold before another simulation tick, even
+  // when the UI is awaiting an advisory model response.
+  if (cmd.type === 'closeRoadAt' || cmd.type === 'bridgeClosure' ||
+      cmd.type === 'rainSurge' || cmd.type === 'unsafeArea' || cmd.type === 'reopen') {
+    validateTrips(s, ctx);
+  }
+  if (cmd.type === 'depotShortage') validateReservations(s);
   s.revision++;
   return s;
 }

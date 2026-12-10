@@ -64,6 +64,8 @@ export default function App() {
   useLayoutEffect(() => { stateRef.current = state; });
   const inflight = useRef(false);
   const epoch = useRef(0);
+  const planVersion = useRef(0);
+  const briefVersion = useRef(0);
 
   // Load the OSM road graph (binary) once.
   useEffect(() => {
@@ -105,21 +107,32 @@ export default function App() {
   }, [graph]);
 
   const refreshBrief = useCallback(async (useAi: boolean) => {
+    const version = ++briefVersion.current;
     const s = stateRef.current;
-    if (!useAi) { setBrief({ text: ruleBrief(s), source: `Deterministic summary · ${clock(s.clock)}` }); return; }
+    if (!useAi) { setBriefBusy(false); setBrief({ text: ruleBrief(s), source: `Deterministic summary · ${clock(s.clock)}` }); return; }
     setBriefBusy(true);
     const myEpoch = epoch.current;
     try {
       const out = await aiBrief(s);
-      if (epoch.current === myEpoch) setBrief({ text: out.brief, source: `AI · ${out.model} · ${clock(s.clock)} · facts from engine state` });
+      if (epoch.current === myEpoch && briefVersion.current === version) setBrief({ text: out.brief, source: `AI · ${out.model} · ${clock(s.clock)} · facts from engine state` });
     } catch (e) {
       if (e instanceof Error) aiRefused(e.message);
-      if (epoch.current === myEpoch) setBrief({ text: ruleBrief(stateRef.current), source: e instanceof Error && e.message.startsWith('brief rejected') ? `Deterministic summary · AI draft failed the grounding check (${e.message.replace('brief rejected: ', '')})` : `Deterministic summary (AI unavailable: ${e instanceof Error ? e.message : 'error'})` });
-    } finally { setBriefBusy(false); }
+      if (epoch.current === myEpoch && briefVersion.current === version) setBrief({ text: ruleBrief(stateRef.current), source: e instanceof Error && e.message.startsWith('brief rejected') ? `Deterministic summary · AI draft failed the grounding check (${e.message.replace('brief rejected: ', '')})` : `Deterministic summary (AI unavailable: ${e instanceof Error ? e.message : 'error'})` });
+    } finally { if (briefVersion.current === version) setBriefBusy(false); }
   }, [aiRefused]);
 
   const runCycle = useCallback(async (trigger: string) => {
-    if (!graph || inflight.current) return;
+    if (!graph) return;
+    const advisory = trigger === 'Operation start' || trigger === 'Manual re-plan';
+    if (advisory && inflight.current) return;
+    const version = ++planVersion.current;
+    if (!advisory) {
+      // Disruptions and fleet availability must not wait for an external model.
+      inflight.current = false;
+      setThinking(false);
+      send({ type: 'coordinate', id: uid(), trigger });
+      return;
+    }
     inflight.current = true;
     const myEpoch = epoch.current;
     const s = stateRef.current;
@@ -127,19 +140,28 @@ export default function App() {
     let plan: Awaited<ReturnType<typeof aiPlan>> | undefined;
     if (useAi) {
       setThinking(true);
-      plan = await aiPlan(s);
+      // A short advisory deadline keeps first dispatch responsive. Automatic
+      // safety cycles invalidate this request immediately when they intervene.
+      plan = await aiPlan(s, 5000);
+      if (epoch.current !== myEpoch || planVersion.current !== version) return;
       if ('error' in plan) aiRefused(plan.error);
       setThinking(false);
     }
-    if (epoch.current === myEpoch) send({ type: 'coordinate', id: uid(), trigger, ai: plan });
-    inflight.current = false;
-    if (epoch.current === myEpoch) void refreshBrief(aiOn && ai.available);
-  }, [graph, aiOn, ai.available, send, refreshBrief, aiRefused]);
+    if (epoch.current === myEpoch && planVersion.current === version) {
+      send({ type: 'coordinate', id: uid(), trigger, ai: plan });
+      inflight.current = false;
+    }
+  }, [graph, aiOn, ai.available, send, aiRefused]);
 
   // Autonomous loop: any agent can request a cycle; the Coordinator runs it.
   useEffect(() => {
-    if (started && state.cycleRequested && !inflight.current) void runCycle(state.cycleRequested);
+    if (started && state.cycleRequested) void runCycle(state.cycleRequested);
   }, [started, state.cycleRequested, runCycle]);
+
+  // Refresh only after the reducer's committed cycle is visible to stateRef.
+  useEffect(() => {
+    if (started && state.cycle > 0) void refreshBrief(aiOn && ai.available);
+  }, [started, state.cycle, aiOn, ai.available, refreshBrief]);
 
   // Rain field animation through the 48-hour forecast.
   useEffect(() => {
@@ -163,6 +185,9 @@ export default function App() {
   };
   const reset = () => {
     epoch.current++;
+    planVersion.current++;
+    briefVersion.current++;
+    setBriefBusy(false);
     inflight.current = false;
     setThinking(false);
     setStarted(false);

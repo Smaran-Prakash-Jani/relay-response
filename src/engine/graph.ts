@@ -205,10 +205,6 @@ export interface RouteOptions {
 function astar(g: Graph, origin: number, target: number, opts: RouteOptions): number[] | null {
   const blocked = opts.blockedRoads;
   const hazard = opts.ignoreHazard ? undefined : opts.hazard;
-  const originTrapped = hazard ? escapeOnly(g, origin, hazard) : false;
-  // A vehicle already on a closed stretch may back out of it slowly; nobody may enter one.
-  const exiting = new Set<number>();
-  if (blocked) for (let i = g.outStart[origin]; i < g.outStart[origin + 1]; i++) if (blocked.has(g.road[g.outEdges[i]])) { exiting.add(origin); break; }
   const cost = new Map<number, number>([[origin, 0]]);
   const prevEdge = new Map<number, number>();
   const closed = new Set<number>();
@@ -226,21 +222,14 @@ function astar(g: Graph, origin: number, target: number, opts: RouteOptions): nu
     const base = cost.get(node)!;
     for (let i = g.outStart[node]; i < g.outStart[node + 1]; i++) {
       const e = g.outEdges[i];
-      const closedEdge = !!blocked?.has(g.road[e]);
-      if (closedEdge && !exiting.has(node)) continue;
-      let mult = hazard ? hazard[e] : 1;
-      if (closedEdge) mult = Math.max(mult, 6);
-      if (mult === Infinity) {
-        // A vehicle already inside a flooded area may drive out slowly, never through.
-        if (!originTrapped) continue;
-        mult = 6;
-      }
+      if (blocked?.has(g.road[e])) continue;
+      const mult = hazard ? hazard[e] : 1;
+      if (!Number.isFinite(mult)) continue;
       const next = g.to[e];
       const candidate = base + edgeMinutes(g, e) * mult;
       if (candidate < (cost.get(next) ?? Infinity)) {
         cost.set(next, candidate);
         prevEdge.set(next, e);
-        if (closedEdge) exiting.add(next); else exiting.delete(next);
         heap.push(next, candidate + h(next));
       }
     }
@@ -255,11 +244,6 @@ function astar(g: Graph, origin: number, target: number, opts: RouteOptions): nu
     cursor = g.from[e];
   }
   return path.reverse();
-}
-
-function escapeOnly(g: Graph, node: number, hazard: Float32Array) {
-  for (let i = g.outStart[node]; i < g.outStart[node + 1]; i++) if (hazard[g.outEdges[i]] !== Infinity) return false;
-  return g.outStart[node + 1] > g.outStart[node];
 }
 
 export function buildRoute(g: Graph, from: Coordinate, to: Coordinate, edges: number[], hazard?: Float32Array): Route {
@@ -309,7 +293,9 @@ export function findRoute(g: Graph, from: Coordinate, to: Coordinate, opts: Rout
   for (const o of origins) {
     for (const t of targets) {
       const path = astar(g, o, t, opts);
-      if (path) return buildRoute(g, from, to, path, opts.ignoreHazard ? undefined : opts.hazard);
+      if (path && (path.length > 0 || distanceKm(from, to) < 0.05)) {
+        return buildRoute(g, from, to, path, opts.ignoreHazard ? undefined : opts.hazard);
+      }
     }
   }
   return null;

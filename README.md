@@ -25,13 +25,13 @@ The agents are **deterministic and auditable**; the language model is **advisory
 | **Weather** | Where it is unsafe to drive | Rainfall (mm/h) widens a risk zone around each real lake and river: radius × (1 + rain / 55). Above a water body's threshold its core floods. Risk roads cost 1.8× travel time; flooded roads are impassable. |
 | **Demand** | Which need goes first | Priority score = band weight (critical 3, high 2, normal 1) × 100 + people / 10 + item urgency (medical 15, water 12, food 8, blankets 4) + 0.2 per minute waiting. The optional AI ranking may reorder within a band, never across bands. |
 | **Supply** | Which depot sources it | Available = on-hand − reserved. The depot with the lowest *route time + wait for a vehicle* wins; large needs split across depots; token remnants are skipped. A lost-stock event cuts reservations back to what exists and re-sources the rest. |
-| **Routing** | Which roads the truck takes | A\* on the OpenStreetMap road graph. Cost = length ÷ road-class speed (40 km/h motorway down to 10 km/h living streets, flood-season urban speeds) × hazard. Closed roads and flooded or unsafe cores are excluded; a vehicle already inside one may only drive out. The rejected shortest path is recorded with the reason. |
+| **Routing** | Which roads the truck takes | A\* on the OpenStreetMap road graph. Cost = length ÷ road-class speed (40 km/h motorway down to 10 km/h living streets, flood-season urban speeds) × hazard. Closed roads and flooded or unsafe cores are excluded; a vehicle without a verified safe path is held; flooded-edge escape is not inferred from a snapped node. The rejected shortest path is recorded with the reason. |
 | **Dispatch** | Which vehicle goes | The smallest idle vehicle at that depot that can carry the load (trucks 1,800 kg, vans 750 kg). Every dispatch passes `commitDelivery()`: stock net of reservations, capacity, vehicle idle at the depot, no closure, no flooded edge, no over-commitment. |
 | **Coordinator** | When to re-plan | Event-driven: any agent can request a cycle (vehicle back at depot, closure, rain surge, stock loss, SOS, unsafe area). A cycle re-validates active trips, then reservations, dispatches queued work, triages and allocates. |
 
 Each agent is its own module in `src/engine/agents/`; `src/engine/engine.ts` is the command reducer that wires them together.
 
-**Decisions follow the user's context.** Everything is recomputed from the current state: the theatre the coordinator chose, the rain scenario, stock on hand, where each vehicle is, active closures and the disruptions they injected. The same command id is never applied twice, so retries are safe.
+**Decisions follow the user's context.** Everything is recomputed from the current state: the theatre the coordinator chose, the rain scenario, stock on hand, where each vehicle is, active closures and the disruptions they injected. The same command id is never applied twice within one operation (reset starts a new operation), so retries are safe.
 
 ## How the solution works
 
