@@ -46,6 +46,8 @@ export default function App() {
   const [view, setView] = useState<View>(() => (VIEWS.some(v => v.id === location.hash.slice(1)) ? location.hash.slice(1) as View : 'overview'));
   const [ai, setAi] = useState<AiStatus>({ available: false, kind: 'none', model: null });
   const [aiOn, setAiOn] = useState(true);
+  // If the hosted model refuses (no credits or no access), say so in the header and stop calling it.
+  const aiRefused = (message: string) => { if (/HTTP 40[123]/.test(message)) setAi({ available: false, kind: 'none', model: null }); };
   const [thinking, setThinking] = useState(false);
   const [brief, setBrief] = useState<{ text: string; source: string } | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
@@ -109,6 +111,7 @@ export default function App() {
       const out = await aiBrief(s);
       if (epoch.current === myEpoch) setBrief({ text: out.brief, source: `AI · ${out.model} · ${clock(s.clock)} · facts from engine state` });
     } catch (e) {
+      if (e instanceof Error) aiRefused(e.message);
       if (epoch.current === myEpoch) setBrief({ text: ruleBrief(stateRef.current), source: e instanceof Error && e.message.startsWith('brief rejected') ? `Deterministic summary · AI draft failed the grounding check (${e.message.replace('brief rejected: ', '')})` : `Deterministic summary (AI unavailable: ${e instanceof Error ? e.message : 'error'})` });
     } finally { setBriefBusy(false); }
   }, []);
@@ -123,6 +126,7 @@ export default function App() {
     if (useAi) {
       setThinking(true);
       plan = await aiPlan(s);
+      if ('error' in plan) aiRefused(plan.error);
       setThinking(false);
     }
     if (epoch.current === myEpoch) send({ type: 'coordinate', id: uid(), trigger, ai: plan });
