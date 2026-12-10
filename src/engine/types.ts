@@ -158,7 +158,26 @@ export interface AiState {
   briefAt: number | null;
 }
 
+export interface Lake { name: string; center: Coordinate; radiusKm: number; floodsAt: number }
+
+export interface RequestSeed {
+  shelter: string; area: string; coordinate: Coordinate; item: Item; quantity: number; people: number; priority: Priority; note: string;
+}
+
+/** Where the operation runs: Bengaluru East by default, or any area loaded from OpenStreetMap. */
+export interface Theatre {
+  id: string;
+  name: string;
+  region: string;
+  bounds: [[number, number], [number, number]];
+  lakes: Lake[];
+  sos: RequestSeed;
+  fallbackClosure: Coordinate;
+  source: 'bundled' | 'live-osm';
+}
+
 export interface OperationState {
+  theatre: Theatre;
   revision: number;
   clock: number; // simulation minutes since operation start
   cycle: number;

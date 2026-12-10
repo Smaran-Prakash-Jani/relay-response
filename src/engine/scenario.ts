@@ -1,6 +1,6 @@
 // Simulated Bengaluru flood-relief scenario. Every value here is scenario data,
 // not live operational information. Road and lake geometry come from OpenStreetMap.
-import type { Coordinate, Depot, FloodZone, Item, OperationState, Priority, ReliefRequest, Vehicle, Weather } from './types';
+import type { Coordinate, Depot, FloodZone, Item, Lake, OperationState, Priority, ReliefRequest, RequestSeed, Theatre, Vehicle, Weather } from './types';
 
 const stock = (water: number, food: number, medical: number, blankets: number): Record<Item, number> => ({ water, food, medical, blankets });
 
@@ -10,7 +10,6 @@ export const DEPOTS: Depot[] = [
   { id: 'DEP-C', name: 'Whitefield supply hub', area: 'Whitefield', coordinate: [77.7412, 12.9755], stock: stock(900, 400, 90, 250) },
 ];
 
-type RequestSeed = Pick<ReliefRequest, 'shelter' | 'area' | 'coordinate' | 'item' | 'quantity' | 'people' | 'priority' | 'note'>;
 
 export const REQUESTS: RequestSeed[] = [
   { shelter: 'Bellandur relief shelter', area: 'Bellandur', coordinate: [77.6735, 12.9297], item: 'water', quantity: 700, people: 320, priority: 'critical', note: 'Drinking water below two hours of demand.' },
@@ -30,7 +29,7 @@ export const SOS_REQUEST: RequestSeed = {
   priority: 'critical', note: 'Overflow ward opened for injured residents. Needs trauma kits.',
 };
 
-const FLEET: Array<[string, string, 'Truck' | 'Van', string]> = [
+export const FLEET: Array<[string, string, 'Truck' | 'Van', string]> = [
   ['KA-01-RL-04', 'Arjun R.', 'Truck', 'DEP-A'],
   ['KA-01-RL-05', 'Meera K.', 'Van', 'DEP-A'],
   ['KA-01-RL-06', 'Irfan S.', 'Van', 'DEP-A'],
@@ -42,7 +41,7 @@ const FLEET: Array<[string, string, 'Truck' | 'Van', string]> = [
 ];
 
 /** Lakes from the OSM water layer (centroid, equivalent radius km). */
-export const LAKES: Array<{ name: string; center: Coordinate; radiusKm: number; floodsAt: number }> = [
+export const LAKES: Lake[] = [
   { name: 'Bellandur Lake', center: [77.6617, 12.9343], radiusKm: 1.0, floodsAt: 70 },
   { name: 'Varthur Lake', center: [77.7334, 12.9473], radiusKm: 0.7, floodsAt: 70 },
   { name: 'Madiwala Lake', center: [77.6156, 12.9053], radiusKm: 0.52, floodsAt: 95 },
@@ -58,8 +57,8 @@ export function weatherFor(rainMm: number): Weather {
 }
 
 /** Weather agent model: risk grows with rainfall; lake cores flood past a threshold. */
-export function zonesFor(rainMm: number): FloodZone[] {
-  return LAKES.map((lake, i) => ({
+export function zonesFor(rainMm: number, lakes: Lake[] = LAKES): FloodZone[] {
+  return lakes.map((lake, i) => ({
     id: `FZ-${i + 1}`,
     name: lake.name,
     center: lake.center,
@@ -70,27 +69,43 @@ export function zonesFor(rainMm: number): FloodZone[] {
 
 export const PRIORITY_WEIGHT: Record<Priority, number> = { critical: 3, high: 2, normal: 1 };
 
-export function createScenario(): OperationState {
-  const requests: ReliefRequest[] = REQUESTS.map((r, i) => ({ ...r, id: `REQ-${1041 + i}`, delivered: 0, createdAt: 0, unmet: 0, unmetReason: '' }));
-  const depots = DEPOTS.map(d => ({ ...d, coordinate: [...d.coordinate] as Coordinate, stock: { ...d.stock } }));
-  const vehicles: Vehicle[] = FLEET.map(([id, driver, type, depotId], i) => ({
-    id, driver, type, depotId,
-    name: `${type} ${i + 1}`,
-    capacityKg: type === 'Truck' ? 1800 : 750,
-    coordinate: [...depots.find(d => d.id === depotId)!.coordinate] as Coordinate,
-    status: 'available', route: null, progress: 0, deliveryId: null, previousRoute: null,
-  }));
-  const rain = 42;
+export const BENGALURU: Theatre = {
+  id: 'blr-east', name: 'Bengaluru East', region: 'Karnataka',
+  bounds: [[77.6, 12.885], [77.77, 13.015]], lakes: LAKES, sos: SOS_REQUEST,
+  fallbackClosure: [77.6762, 12.9265], source: 'bundled',
+};
+
+export interface TheatreSeed { theatre: Theatre; depots: Depot[]; requests: RequestSeed[]; rainMm?: number }
+
+export const BENGALURU_SEED: TheatreSeed = { theatre: BENGALURU, depots: DEPOTS, requests: REQUESTS };
+
+export function createScenario(seed: TheatreSeed = BENGALURU_SEED): OperationState {
+  const { theatre } = seed;
+  const requests: ReliefRequest[] = seed.requests.map((r, i) => ({ ...r, coordinate: [...r.coordinate] as Coordinate, id: `REQ-${1041 + i}`, delivered: 0, createdAt: 0, unmet: 0, unmetReason: '' }));
+  const depots = seed.depots.map(d => ({ ...d, coordinate: [...d.coordinate] as Coordinate, stock: { ...d.stock } }));
+  const vehicles: Vehicle[] = FLEET.map(([id, driver, type], i) => {
+    const depot = depots[i < 3 ? 0 : i < 6 ? 1 : 2] ?? depots[0];
+    return {
+      id: theatre.source === 'bundled' ? id : `RL-${String(i + 4).padStart(2, '0')}`, driver, type, depotId: depot.id,
+      name: `${type} ${i + 1}`,
+      capacityKg: type === 'Truck' ? 1800 : 750,
+      coordinate: [...depot.coordinate] as Coordinate,
+      status: 'available', route: null, progress: 0, deliveryId: null, previousRoute: null,
+    };
+  });
+  const rain = seed.rainMm ?? 42;
+  const lakeNames = theatre.lakes.slice(0, 2).map(l => l.name).join(' and ');
   return {
+    theatre,
     revision: 0, clock: 0, cycle: 0, seq: 1, // EV-0 and EV-1 below are seed events
     requests, depots, vehicles,
     reservations: [], deliveries: [], closures: [], revisions: [],
-    zones: zonesFor(rain), weather: weatherFor(rain),
+    zones: zonesFor(rain, theatre.lakes), weather: weatherFor(rain),
     applied: [], cycleRequested: null,
     disruptions: { bridge: false, shortage: false, surge: false, sos: false },
     events: [
-      { id: 'EV-0', t: 0, agent: 'Coordinator', kind: 'alert', severity: 'info', title: 'Operation initialised', detail: 'Simulated Bengaluru East flood response · 10 shelter requests · 3 depots · 8 vehicles.' },
-      { id: 'EV-1', t: 0, agent: 'Weather', kind: 'alert', severity: 'warning', title: 'Heavy rainfall watch', detail: 'Scenario rainfall 42 mm/h. Low roads around Bellandur and Varthur lakes carry flood risk and are routed around where possible.' },
+      { id: 'EV-0', t: 0, agent: 'Coordinator', kind: 'alert', severity: 'info', title: 'Operation initialised', detail: `Simulated ${theatre.name} flood response · ${requests.length} shelter requests · ${depots.length} depots · ${vehicles.length} vehicles${theatre.source === 'live-osm' ? ' · roads, shelters and water bodies loaded live from OpenStreetMap' : ''}.` },
+      { id: 'EV-1', t: 0, agent: 'Weather', kind: 'alert', severity: 'warning', title: 'Heavy rainfall watch', detail: `Scenario rainfall ${rain} mm/h.${lakeNames ? ` Low roads around ${lakeNames} carry flood risk and are routed around where possible.` : ''}` },
     ],
   };
 }

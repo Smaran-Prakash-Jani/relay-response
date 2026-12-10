@@ -329,3 +329,16 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .map-card { height: auto; }
   .map-card .map-wrap { flex: none; height: 440px; }
 }
+
+/* Deploy-anywhere controls in the flood-watch panel */
+.ip-spot.picked { background: rgba(61, 219, 217, 0.08); box-shadow: inset 2px 0 0 var(--teal); }
+.ip-deploy { display: grid; gap: 8px; margin-top: 12px; }
+.ip-deploy .ip-cta { width: 100%; justify-content: center; margin-top: 0; }
+.ip-alt { width: 100%; justify-content: center; }
+.ip-progress { position: relative; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 6px 0 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; color: var(--text); overflow: hidden; }
+.ip-progress span:first-of-type { flex: 1; }
+.ip-progress .btn.icon { width: 28px; height: 28px; }
+.ip-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--teal); transform-origin: left; transition: transform 0.25s ease; }
+.spin { animation: spin 0.9s linear infinite; color: var(--teal); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } .ip-bar { transition: none; } }

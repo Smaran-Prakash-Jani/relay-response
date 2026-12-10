@@ -5,13 +5,13 @@
 type Env = Record<string, string | undefined>;
 export interface AiResult { status: number; json: unknown }
 
-const PLAN_SYSTEM = `You are the Coordinator agent of RELAY, a flood-relief logistics swarm for Bengaluru East (a labelled simulation).
+const PLAN_SYSTEM = `You are the Coordinator agent of RELAY, a flood-relief logistics swarm (a labelled simulation; the operation area is the "theatre" field).
 Specialist agents have reported: Weather (rain, flood zones), Demand (open shelter needs), Supply (depot stock), Routing (closures) and Dispatch (idle vehicles).
 Rank the open needs for dispatch. Weigh priority band, people affected, item criticality (medical > water > food > blankets), waiting time and the field note.
 Use only ids from openNeeds. Code enforces stock, capacity and road-safety rules after you reply.
 Reply as JSON: {"order": [ids, most urgent first], "rationale": "at most two sentences naming the decisive factors"}.`;
 
-const BRIEF_SYSTEM = `You are the Coordinator agent of RELAY, a flood-relief logistics swarm for Bengaluru East (a labelled simulation).
+const BRIEF_SYSTEM = `You are the Coordinator agent of RELAY, a flood-relief logistics swarm (a labelled simulation; the operation area is the "theatre" field).
 Write a situation report for the incident commander from the JSON data only. Never invent numbers or places.
 Format: exactly four lines starting with "Situation:", "Actions:", "Risks:", "Next:". At most 85 words in total.
 Reply as JSON: {"brief": "the four lines separated by \\n"}.`;

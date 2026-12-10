@@ -1,9 +1,10 @@
-import { CloudRainWind, MapPin, Pause, Play, Radar, Zap } from 'lucide-react';
+import { CloudRainWind, LoaderCircle, MapPin, Pause, Play, Radar, Send, X, Zap } from 'lucide-react';
+import { useState } from 'react';
 import { affectedStates, type Forecast, type Hotspot, type RainScenario } from '../weather/india';
 
 const CAT_CLASS = ['normal', 'en_route', 'high', 'critical', 'critical'];
 
-export function IndiaPanel({ forecast, error, spots, scenario, setScenario, onFocus, onOpenTheatre }: {
+export function IndiaPanel({ forecast, error, spots, scenario, setScenario, onFocus, onOpenTheatre, onDeploy, deploying, onCancelDeploy }: {
   forecast: Forecast | null;
   error: string;
   spots: Hotspot[];
@@ -11,8 +12,14 @@ export function IndiaPanel({ forecast, error, spots, scenario, setScenario, onFo
   setScenario: (s: RainScenario) => void;
   onFocus: (s: Hotspot) => void;
   onOpenTheatre: () => void;
+  onDeploy: (s: Hotspot) => void;
+  deploying: { name: string; done: number; total: number; error?: string } | null;
+  onCancelDeploy: () => void;
 }) {
   const states = affectedStates(spots);
+  const [picked, setPicked] = useState<string | null>(null);
+  const target = spots.find(s => s.name === picked) ?? spots[0];
+  const focus = (s: Hotspot) => { setPicked(s.name); onFocus(s); };
   return (
     <aside className="india-panel" aria-label="India flood watch">
       <div className="ip-head">
@@ -33,13 +40,13 @@ export function IndiaPanel({ forecast, error, spots, scenario, setScenario, onFo
           <div className="ip-label" style={{ marginTop: 8 }}>States with heavy rain or worse (IMD) · next 48 h</div>
           <div className="ip-states">
             {states.length === 0 && <span className="ip-none">None at this level. Try the ×3 stress test or the cyclone simulation.</span>}
-            {states.map(s => <button key={s.state} className={`pill ${CAT_CLASS[s.category.level]}`} onClick={() => onFocus(s)}>{s.state}</button>)}
+            {states.map(s => <button key={s.state} className={`pill ${CAT_CLASS[s.category.level]}`} onClick={() => focus(s)}>{s.state}</button>)}
           </div>
           <div className="ip-label" style={{ marginTop: 10 }}>Hotspots · rain next 24 h / 48 h</div>
           <ol className="list ip-list">
             {spots.slice(0, 8).map(s => (
               <li key={s.name}>
-                <button className="ip-spot" onClick={() => onFocus(s)}>
+                <button className={`ip-spot ${target?.name === s.name ? 'picked' : ''}`} aria-pressed={target?.name === s.name} onClick={() => focus(s)}>
                   <span className="ip-city"><MapPin size={12} />{s.name}<small>{s.state}</small></span>
                   <span className="mono ip-mm">{Math.round(s.next24)} / {Math.round(s.next48)} mm</span>
                   <span className={`pill ${CAT_CLASS[Math.max(0, s.category.level)]}`}>{s.category.label}</span>
@@ -49,7 +56,23 @@ export function IndiaPanel({ forecast, error, spots, scenario, setScenario, onFo
           </ol>
         </>
       )}
-      <button className="btn primary ip-cta" onClick={onOpenTheatre}><Zap size={15} />Open Bengaluru East theatre</button>
+      <div className="ip-deploy">
+        {deploying && !deploying.error ? (
+          <div className="ip-progress" role="status" aria-live="polite">
+            <LoaderCircle size={15} className="spin" />
+            <span>{deploying.total ? `Loading ${deploying.name} roads · ${deploying.done}/${deploying.total} tiles` : `Preparing ${deploying.name}…`}</span>
+            <button className="btn icon" onClick={onCancelDeploy} aria-label="Cancel loading" title="Cancel"><X size={14} /></button>
+            {deploying.total > 0 && <span className="ip-bar" style={{ transform: `scaleX(${deploying.done / deploying.total})` }} />}
+          </div>
+        ) : (
+          <button className="btn primary ip-cta" onClick={() => target && onDeploy(target)} disabled={!target}
+            title="Build a live operation from OpenStreetMap: roads become the routing graph, named schools and halls become shelters, lakes and rivers become flood zones">
+            <Send size={15} />Deploy swarm to {target?.name ?? '…'}
+          </button>
+        )}
+        {deploying?.error && <div className="ip-error">Could not load {deploying.name}: {deploying.error}. The Bengaluru East theatre works offline.</div>}
+        <button className="btn ip-alt" onClick={onOpenTheatre}><Zap size={14} />Bengaluru East demo theatre</button>
+      </div>
     </aside>
   );
 }

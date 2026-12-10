@@ -71,6 +71,20 @@ export function parseGraph(buffer: ArrayBuffer, meta: GraphMeta): Graph {
   const roadName = take(Uint32Array, R);
   const roadClass = take(Uint8Array, R);
 
+  return assembleGraph({ nLon, nLat, from, to, lenKm, road, shapeStart, shapeLen, shapeLon, shapeLat, roadName, roadClass }, meta);
+}
+
+export interface RawGraph {
+  nLon: Int32Array; nLat: Int32Array;
+  from: Uint32Array; to: Uint32Array; lenKm: Float32Array; road: Uint32Array;
+  shapeStart: Uint32Array; shapeLen: Uint32Array; shapeLon: Int32Array; shapeLat: Int32Array;
+  roadName: Uint32Array; roadClass: Uint8Array;
+}
+
+/** Build adjacency, indexes and grids from raw arrays (binary file or live OSM). */
+export function assembleGraph(raw: RawGraph, meta: GraphMeta): Graph {
+  const { nLon, nLat, from, to, lenKm, road, shapeStart, shapeLen, shapeLon, shapeLat, roadName, roadClass } = raw;
+  const N = nLon.length, E = from.length, R = roadName.length;
   const lon = new Float64Array(N);
   const lat = new Float64Array(N);
   for (let i = 0; i < N; i++) { lon[i] = nLon[i] / 1e6; lat[i] = nLat[i] / 1e6; }

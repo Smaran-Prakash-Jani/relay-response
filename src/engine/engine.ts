@@ -4,7 +4,7 @@ import {
   type Graph, distanceKm, edgeCoords, findRoute, nearestEdge, positionAlong, remainingCoordinates,
   remainingEdges, remainingRoads, roadLabel,
 } from './graph';
-import { PRIORITY_WEIGHT, SOS_REQUEST, weatherFor, zonesFor } from './scenario';
+import { PRIORITY_WEIGHT, weatherFor, zonesFor } from './scenario';
 import {
   ITEMS, type ActivityEvent, type Check, type Coordinate, type Delivery, type Depot, type FloodZone, type Item,
   type OperationState, type ReliefRequest, type Route, type RouteRevision, type Vehicle,
@@ -215,7 +215,7 @@ function bridgeClosure(s: OperationState, ctx: Ctx) {
       .sort((a, b) => g.roadClass[g.road[a]] - g.roadClass[g.road[b]] || g.lenKm[b] - g.lenKm[a])[0];
     if (best !== undefined) { point = [g.midLon[best], g.midLat[best]]; break; }
   }
-  point ??= [77.6762, 12.9265]; // Outer Ring Road near Bellandur when nothing is moving
+  point ??= s.theatre.fallbackClosure; // a major road near the centre when nothing is moving
   s.disruptions.bridge = true;
   closeRoadAt(s, ctx, point, 0.45, 'Bridge closure', 'Flyover deck closed for inspection after waterlogging');
 }
@@ -243,7 +243,7 @@ function depotShortage(s: OperationState) {
 function rainSurge(s: OperationState, ctx: Ctx) {
   const rain = 88;
   s.weather = weatherFor(rain);
-  s.zones = zonesFor(rain);
+  s.zones = zonesFor(rain, s.theatre.lakes);
   s.disruptions.surge = true;
   const hazard = hazardFor(ctx.graph, s.zones);
   let flooded = 0;
@@ -252,18 +252,19 @@ function rainSurge(s: OperationState, ctx: Ctx) {
   log(s, {
     agent: 'Weather', kind: 'alert', severity: 'critical',
     title: `Rainfall surge: ${rain} mm/h`,
-    detail: `${names.join(' and ')} overflowing. ${Math.round(flooded / 2).toLocaleString('en-IN')} road segments inside the flood cores are now impassable; surrounding risk zones widened.`,
+    detail: `${names.length ? `${names.join(' and ')} overflowing` : 'Drains overwhelmed'}. ${Math.round(flooded / 2).toLocaleString('en-IN')} road segments inside the flood cores are now impassable; surrounding risk zones widened.`,
   });
   s.cycleRequested = 'Rainfall surge';
 }
 
 function sosRequest(s: OperationState) {
-  if (s.requests.some(r => r.shelter === SOS_REQUEST.shelter)) return;
+  const sos = s.theatre.sos;
+  if (s.requests.some(r => r.shelter === sos.shelter)) return;
   const id = `REQ-${1041 + s.requests.length}`;
-  s.requests.push({ ...SOS_REQUEST, coordinate: [...SOS_REQUEST.coordinate] as Coordinate, id, delivered: 0, createdAt: s.clock, unmet: 0, unmetReason: '' });
+  s.requests.push({ ...sos, coordinate: [...sos.coordinate] as Coordinate, id, delivered: 0, createdAt: s.clock, unmet: 0, unmetReason: '' });
   s.disruptions.sos = true;
-  log(s, { agent: 'Demand', kind: 'alert', severity: 'critical', title: `New SOS: ${SOS_REQUEST.shelter}`, detail: `${id} · ${fmtQty(SOS_REQUEST.item, SOS_REQUEST.quantity)} for ${SOS_REQUEST.people} people. ${SOS_REQUEST.note}` });
-  s.cycleRequested = `SOS from ${SOS_REQUEST.area}`;
+  log(s, { agent: 'Demand', kind: 'alert', severity: 'critical', title: `New SOS: ${sos.shelter}`, detail: `${id} · ${fmtQty(sos.item, sos.quantity)} for ${sos.people} people. ${sos.note}` });
+  s.cycleRequested = `SOS from ${sos.area}`;
 }
 
 function reopen(s: OperationState, closureId: string) {
@@ -358,7 +359,11 @@ function validateTrips(s: OperationState, ctx: Ctx, trigger: string) {
       const roads = remainingRoads(v.route, v.progress);
       const edges = remainingEdges(v.route, v.progress);
       const closure = roads.some(r => blocked.has(r)) ? closureFor(s, roads) : undefined;
-      const zone = edges.some(e => hazard[e] === Infinity) ? floodedZoneFor(s, g, edges) : null;
+      // A vehicle already inside a flooded area is driving out of it: only flag
+      // flooded segments that lie ahead, after it has reached dry road.
+      const dry = edges.findIndex(e => hazard[e] !== Infinity);
+      const ahead = dry < 0 ? [] : edges.slice(dry);
+      const zone = ahead.some(e => hazard[e] === Infinity) ? floodedZoneFor(s, g, ahead) : null;
       if (closure) cause = closure.label;
       else if (zone) cause = `Flooding near ${zone.name}`;
     }
@@ -477,7 +482,9 @@ function allocate(s: OperationState, ctx: Ctx, r: ReliefRequest) {
   let remaining = needOf(s, r);
   const routes = new Map<string, Route | null>();
   for (let attempt = 0; remaining > 0 && attempt < 6; attempt++) {
-    const stocked = s.depots.filter(d => available(s, d, item) > 0);
+    // Ignore token remnants (a 1-litre trip wastes a vehicle) unless that remnant covers the whole need.
+    const worthwhile = Math.min(remaining, Math.max(1, Math.ceil(r.quantity * 0.05)));
+    const stocked = s.depots.filter(d => available(s, d, item) >= worthwhile);
     if (stocked.length === 0) {
       r.unmet = remaining; r.unmetReason = `no ${ITEMS[item].label.toLowerCase()} left in any depot`;
       log(s, { agent: 'Supply', kind: 'alert', severity: 'critical', title: `Shortfall for ${r.shelter}`, detail: `${fmtQty(item, remaining)} cannot be sourced: every depot is out. Escalate for external resupply.` });
@@ -593,6 +600,7 @@ export function requestStatus(s: OperationState, r: ReliefRequest): 'fulfilled' 
 /** Compact snapshot handed to the language model. Contains no personal data. */
 export function aiSnapshot(s: OperationState) {
   return {
+    theatre: `${s.theatre.name}, ${s.theatre.region}`,
     clockMin: Math.round(s.clock),
     weather: s.weather,
     closures: s.closures.map(c => c.label),

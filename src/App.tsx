@@ -13,7 +13,8 @@ import {
 } from './components/panels';
 import { apply, needOf, type Command } from './engine/engine';
 import { parseGraph, type Graph } from './engine/graph';
-import { createScenario } from './engine/scenario';
+import { BENGALURU_SEED, createScenario, type TheatreSeed } from './engine/scenario';
+import type { TheatreTarget } from './theatre/osm';
 import type { Coordinate, OperationState } from './engine/types';
 import { SpotlightCard, SplitText } from './ui/bits';
 
@@ -33,6 +34,10 @@ export default function App() {
   const [graph, setGraph] = useState<Graph | null>(null);
   const [loadError, setLoadError] = useState('');
   const [state, setState] = useState<OperationState>(createScenario);
+  const bundledGraph = useRef<Graph | null>(null);
+  const seedRef = useRef<TheatreSeed>(BENGALURU_SEED);
+  const deployAbort = useRef<AbortController | null>(null);
+  const [deploying, setDeploying] = useState<{ name: string; done: number; total: number; error?: string } | null>(null);
   const [started, setStarted] = useState(false);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(2);
@@ -62,17 +67,25 @@ export default function App() {
     Promise.all([
       fetch('/data/graph.bin').then(r => { if (!r.ok) throw new Error(`graph.bin HTTP ${r.status}`); return r.arrayBuffer(); }),
       fetch('/data/graph-names.json').then(r => { if (!r.ok) throw new Error(`graph-names HTTP ${r.status}`); return r.json(); }),
-    ]).then(([buf, meta]) => { if (!cancelled) setGraph(parseGraph(buf, meta)); })
+    ]).then(([buf, meta]) => { if (!cancelled) { bundledGraph.current = parseGraph(buf, meta); setGraph(bundledGraph.current); } })
       .catch(e => { if (!cancelled) setLoadError(String(e.message ?? e)); });
     aiStatus().then(setAi);
     loadForecast().then(f => { if (!cancelled) setForecast(f); }).catch(e => { if (!cancelled) setForecastError(e instanceof Error ? e.message : 'request failed'); });
-    // Live conditions for context only; the scenario keeps its own simulated rainfall.
-    fetch('https://api.open-meteo.com/v1/forecast?latitude=12.95&longitude=77.69&current=temperature_2m,precipitation,wind_speed_10m&timezone=Asia%2FKolkata', { signal: AbortSignal.timeout(6000) })
+    return () => { cancelled = true; };
+  }, []);
+
+  // Live conditions at the theatre, for context only; the scenario keeps its own simulated rainfall.
+  const theatreBounds = state.theatre.bounds;
+  useEffect(() => {
+    let cancelled = false;
+    setLive(null);
+    const [[w, s], [e, n]] = theatreBounds;
+    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${((s + n) / 2).toFixed(3)}&longitude=${((w + e) / 2).toFixed(3)}&current=temperature_2m,precipitation,wind_speed_10m&timezone=Asia%2FKolkata`, { signal: AbortSignal.timeout(6000) })
       .then(r => r.json())
       .then(j => { if (!cancelled && j?.current) setLive({ temp: j.current.temperature_2m, rain: j.current.precipitation, wind: j.current.wind_speed_10m }); })
       .catch(() => { /* optional */ });
     return () => { cancelled = true; };
-  }, []);
+  }, [theatreBounds]);
 
   useEffect(() => {
     const onHash = () => { const h = location.hash.slice(1); if (VIEWS.some(v => v.id === h)) setView(h as View); };
@@ -146,7 +159,41 @@ export default function App() {
     setThinking(false);
     setStarted(false);
     setBrief(null);
-    setState(createScenario());
+    setState(createScenario(seedRef.current));
+  };
+
+  // Switch the operation to another theatre: the bundled Bengaluru East graph, or any
+  // city whose roads, shelters and water bodies are loaded live from OpenStreetMap.
+  const enterTheatre = (g: Graph, seed: TheatreSeed) => {
+    seedRef.current = seed;
+    setGraph(g);
+    reset();
+    setPlaying(true);
+    setMapMode('theatre');
+  };
+  const openBundled = () => {
+    deployAbort.current?.abort();
+    setDeploying(null);
+    if (seedRef.current !== BENGALURU_SEED && bundledGraph.current) enterTheatre(bundledGraph.current, BENGALURU_SEED);
+    else setMapMode('theatre');
+  };
+  const deployTo = async (target: TheatreTarget & { peak: number }) => {
+    deployAbort.current?.abort();
+    const ctrl = new AbortController();
+    deployAbort.current = ctrl;
+    setDeploying({ name: target.name, done: 0, total: 0 });
+    try {
+      const { loadTheatre } = await import('./theatre/osm');
+      const timeout = AbortSignal.timeout(90_000);
+      const signal = AbortSignal.any ? AbortSignal.any([ctrl.signal, timeout]) : ctrl.signal;
+      const { graph: g, seed } = await loadTheatre(target, 30 + target.peak * 3, signal, (done, total) => setDeploying({ name: target.name, done, total }));
+      if (ctrl.signal.aborted) return;
+      setDeploying(null);
+      enterTheatre(g, seed);
+    } catch (e) {
+      if (ctrl.signal.aborted) return;
+      setDeploying({ name: target.name, done: 0, total: 0, error: e instanceof Error ? e.message : 'could not load map data' });
+    }
   };
   const disrupt = (type: 'bridgeClosure' | 'depotShortage' | 'rainSurge' | 'sosRequest') => send({ type, id: uid() });
   const closeRoad = (c: Coordinate) => send({ type: 'closeRoadAt', id: uid(), coordinate: c });
@@ -179,9 +226,9 @@ export default function App() {
               <span>RELAY · Operation Monsoon</span>
               <span className="mono">{clock(state.clock)}</span>
               <span title="Scenario rainfall drives the Weather agent">Scenario rain <b style={{ color: state.weather.level === 'severe' ? 'var(--coral)' : 'var(--amber)' }}>{state.weather.rainMm} mm/h</b></span>
-              {live && <span title="Live conditions from Open-Meteo, shown for context">Live Bengaluru {Math.round(live.temp)}°C · {live.rain} mm · {Math.round(live.wind)} km/h wind</span>}
+              {live && <span title="Live conditions from Open-Meteo, shown for context">Live {state.theatre.name} {Math.round(live.temp)}°C · {live.rain} mm · {Math.round(live.wind)} km/h wind</span>}
             </div>
-            <h1><SplitText text="Bengaluru East " /><SplitText className="accent" text="flood relief swarm" delay={0.35} /></h1>
+            <h1 key={state.theatre.id}><SplitText text={`${state.theatre.name} `} /><SplitText className="accent" text="flood relief swarm" delay={0.35} /></h1>
           </div>
           <div className="controls">
             <button className="btn primary" onClick={start} disabled={!graph || thinking}>
@@ -222,17 +269,18 @@ export default function App() {
                     <h2 className="card-title"><LayoutDashboard size={16} />{mapMode === 'india' ? 'India flood watch' : 'Operation theatre'}</h2>
                     <div className="seg" role="group" aria-label="Map view">
                       <button aria-pressed={mapMode === 'india'} onClick={() => setMapMode('india')}>India</button>
-                      <button aria-pressed={mapMode === 'theatre'} onClick={() => setMapMode('theatre')}>Bengaluru East</button>
+                      <button aria-pressed={mapMode === 'theatre'} onClick={() => setMapMode('theatre')}>{state.theatre.name}</button>
                     </div>
                   </div>
-                  <span className="card-meta">{mapMode === 'india' ? `Live rain forecast · ${forecast ? forecast.grid.length + forecast.cities.length : '…'} points` : `OSM roads · ${graph ? `${graph.nodeCount.toLocaleString('en-IN')} nodes, ${graph.edgeCount.toLocaleString('en-IN')} directed edges` : 'loading graph…'}`}</span>
+                  <span className="card-meta">{mapMode === 'india' ? `Live rain forecast · ${forecast ? forecast.grid.length + forecast.cities.length : '…'} points` : `${state.theatre.source === 'live-osm' ? 'Live OSM roads' : 'OSM roads'} · ${graph ? `${graph.nodeCount.toLocaleString('en-IN')} nodes, ${graph.edgeCount.toLocaleString('en-IN')} directed edges` : 'loading graph…'}`}</span>
                 </div>
                 <MapView state={state} ready={!!graph} onCloseRoad={closeRoad} mode={mapMode} forecast={forecast} hour={hour} scenario={rainScenario} spots={spots} focus={focus}
                   onPickCity={name => { const s = spots.find(x => x.name === name); if (s) setFocus({ lon: s.lon, lat: s.lat, zoom: 9, key: Date.now() }); }} />
                 {mapMode === 'india' && (
                   <>
                     <IndiaPanel forecast={forecast} error={forecastError} spots={spots} scenario={rainScenario} setScenario={s => { setRainScenario(s); if (s === 'cyclone') { setHour(0); setRainPlaying(true); } }}
-                      onFocus={s => setFocus({ lon: s.lon, lat: s.lat, zoom: 9, key: Date.now() })} onOpenTheatre={() => setMapMode('theatre')} />
+                      onFocus={s => setFocus({ lon: s.lon, lat: s.lat, zoom: 9, key: Date.now() })} onOpenTheatre={openBundled}
+                      onDeploy={s => void deployTo(s)} deploying={deploying} onCancelDeploy={() => { deployAbort.current?.abort(); setDeploying(null); }} />
                     <RainTimeline forecast={forecast} hour={hour} setHour={h => { setHour(h); setRainPlaying(false); }} playing={rainPlaying} setPlaying={setRainPlaying} scenario={rainScenario} />
                   </>
                 )}
@@ -252,7 +300,7 @@ export default function App() {
 
         <p className="footer-note">
           Simulation: shelters, stock, fleet, rainfall and incidents are scenario data, not live emergency information. Roads and lakes ©{' '}
-          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> (ODbL), southeast Bengaluru extract;
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> (ODbL), {state.theatre.source === 'live-osm' ? `${state.theatre.name} roads and places decoded live from OpenFreeMap vector tiles` : 'southeast Bengaluru extract'};
           routing ignores turn restrictions and real-time flood passability. Language-model output is advisory: stock, capacity and road-safety checks are enforced in code.
         </p>
       </main>

@@ -11,7 +11,6 @@ import { cycloneCentre, rainValue, type Forecast, type Hotspot, type RainScenari
 // MapLibre resolves its worker relative to its own module; bundlers move that file, so point at it explicitly.
 setWorkerUrl(new URL(workerUrl, location.href).href);
 
-const BOUNDS: [[number, number], [number, number]] = [[77.6, 12.885], [77.77, 13.015]];
 const INDIA: [[number, number], [number, number]] = [[67.5, 6], [98, 36.5]];
 export type MapMode = 'theatre' | 'india';
 const CAT_COLOR = ['match', ['get', 'level'], 4, '#FF5C66', 3, '#FF8389', 2, '#F4B860', 1, '#3DDBD9', '#A2A9B0'] as maplibregl.ExpressionSpecification;
@@ -96,7 +95,7 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
     if (!container.current) return;
     const m = new MLMap({
       container: container.current,
-      bounds: BOUNDS,
+      bounds: state.theatre.bounds,
       fitBoundsOptions: { padding: 16 },
       minZoom: 3,
       maxZoom: 17.5,
@@ -248,8 +247,8 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
     const vis = mode === 'india' ? 'visible' : 'none';
     for (const id of ['rain-heat', 'storm-eye', 'storm-label', 'city-ring', 'city-dot', 'city-label']) m.setLayoutProperty(id, 'visibility', vis);
     if (mode === 'india') m.fitBounds(INDIA, { padding: 20, duration: 1600 });
-    else m.fitBounds(BOUNDS, { padding: 16, duration: 1600 });
-  }, [loaded, mode]);
+    else m.fitBounds(state.theatre.bounds, { padding: 16, duration: 1600 });
+  }, [loaded, mode, state.theatre]);
 
   useEffect(() => {
     const m = map.current;
@@ -287,25 +286,28 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
     const m = map.current;
     if (!loaded || !m) return;
     const seen = new Set<string>();
+    const tid = state.theatre.id;
     for (const d of state.depots) {
-      seen.add(d.id);
-      if (!markers.current.has(d.id)) {
+      const key = `${tid}:${d.id}`;
+      seen.add(key);
+      if (!markers.current.has(key)) {
         const el = document.createElement('div');
         el.className = 'marker-depot';
         el.innerHTML = `<span class="sq"></span><span class="marker-tag">${d.id} · ${d.area}</span>`;
         el.title = d.name;
-        markers.current.set(d.id, { el, marker: new Marker({ element: el, anchor: 'left', offset: [-8, 0] }).setLngLat(d.coordinate).addTo(m) });
+        markers.current.set(key, { el, marker: new Marker({ element: el, anchor: 'left', offset: [-8, 0] }).setLngLat(d.coordinate).addTo(m) });
       }
-      markers.current.get(d.id)!.el.style.visibility = mode === 'india' ? 'hidden' : 'visible';
+      markers.current.get(key)!.el.style.visibility = mode === 'india' ? 'hidden' : 'visible';
     }
     for (const r of state.requests) {
-      seen.add(r.id);
-      let entry = markers.current.get(r.id);
+      const key = `${tid}:${r.id}`;
+      seen.add(key);
+      let entry = markers.current.get(key);
       if (!entry) {
         const el = document.createElement('div');
         el.innerHTML = `<span class="dot"></span><span class="marker-tag"></span>`;
         entry = { el, marker: new Marker({ element: el, anchor: 'left', offset: [-7, 0] }).setLngLat(r.coordinate).addTo(m) };
-        markers.current.set(r.id, entry);
+        markers.current.set(key, entry);
       }
       const st = requestStatus(state, r);
       entry.el.className = `marker-shelter ${st === 'fulfilled' ? 'done' : ''} ${st === 'unmet' ? 'unmet' : ''}`;
@@ -319,7 +321,7 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
 
   return (
     <div className={`map-wrap ${closing ? 'closing' : ''}`}>
-      <div ref={container} className="map" role="application" aria-label="Operations map of southeast Bengaluru showing shelters, depots, vehicles, routes, flood zones and closures" />
+      <div ref={container} className="map" role="application" aria-label={mode === 'india' ? 'Map of India showing the rain forecast field and flood hotspots' : `Operations map of ${state.theatre.name} showing shelters, depots, vehicles, routes, flood zones and closures`} />
       {!ready && <div className="map-toast" style={{ color: 'var(--muted)', borderColor: 'var(--line)' }}>Loading road graph…</div>}
       {closing && <div className="map-toast" role="status">Click a road to close it · Esc to cancel</div>}
       {mode === 'theatre' && <div className="map-tools">
