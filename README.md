@@ -29,6 +29,8 @@ The agents are **deterministic and auditable**; the language model is **advisory
 | **Dispatch** | Which vehicle goes | The smallest idle vehicle at that depot that can carry the load (trucks 1,800 kg, vans 750 kg). Every dispatch passes `commitDelivery()`: stock net of reservations, capacity, vehicle idle at the depot, no closure, no flooded edge, no over-commitment. |
 | **Coordinator** | When to re-plan | Event-driven: any agent can request a cycle (vehicle back at depot, closure, rain surge, stock loss, SOS, unsafe area). A cycle re-validates active trips, then reservations, dispatches queued work, triages and allocates. |
 
+Each agent is its own module in `src/engine/agents/`; `src/engine/engine.ts` is the command reducer that wires them together.
+
 **Decisions follow the user's context.** Everything is recomputed from the current state: the theatre the coordinator chose, the rain scenario, stock on hand, where each vehicle is, active closures and the disruptions they injected. The same command id is never applied twice, so retries are safe.
 
 ## How the solution works
@@ -58,7 +60,7 @@ The agents are **deterministic and auditable**; the language model is **advisory
 | Determine safe delivery routes | **Routing agent** runs A\* over a 53,531-node, 124,742-edge directed OpenStreetMap road graph. It avoids closed roads and flooded segments, prefers to stay out of risk zones, and records the unsafe shortest path it rejected. |
 | Coordinate relief orders and deliveries autonomously | **Demand** ranks needs, **Dispatch** assigns vehicles by capacity, and the **Coordinator** runs a cycle whenever any agent raises an event: a vehicle returning, a closure, a stock loss or a new SOS. |
 | Emergency response beyond weather | **All-hazards.** The *Unsafe area* disruption simulates hostilities across a busy corridor: relief convoys are barred from the core, nearby roads are driven with caution, active vehicles re-plan around it, and shelters inside are held for a negotiated humanitarian corridor instead of sending a vehicle into danger. |
-| Collaborative network of specialised AI agents | Each agent writes proposals, checks and decisions to an auditable activity log. The Coordinator can ask a language model (local Ollama or Vercel AI Gateway) to rank open needs; the engine validates that ranking before using it. |
+| Collaborative network of specialised AI agents | Each agent writes proposals, checks and decisions to an auditable activity log. The Coordinator can ask a language model (Google Gemini, Vercel AI Gateway or local Ollama) to rank open needs and write the situation brief; the engine validates both before using them. |
 
 ## 90-second demo
 
@@ -78,26 +80,29 @@ Press **Autopilot** to play the whole story hands-free with captions (about 90 s
 ```
 src/engine/graph.ts     binary OSM graph loader, grid snapping, A* (time cost × flood hazard), route geometry
 src/engine/scenario.ts  theatre + scenario: shelters, depots, fleet, lakes, rainfall → flood zones
+src/engine/engine.ts    pure command reducer apply(state, command, ctx); wires the agents
+src/engine/agents/      one module per agent: weather, demand, supply, routing, dispatch, coordinator
+src/engine/core.ts      engine context, audit log; ledger.ts stock queries; selectors.ts KPIs + AI snapshot
 src/weather/india.ts    Open-Meteo 48 h forecast (cached, snapshot fallback), IMD categories, hotspots, cyclone sim
 src/theatre/osm.ts      deploy anywhere: OpenFreeMap z14 tiles → strongly connected road graph + generated scenario
-src/engine/engine.ts    pure command reducer: agents + constraint gate + audit log
 src/ai/client.ts        AI calls (plan + brief) with a deterministic fallback brief
-server/ai.ts            model bridge: Ollama locally or Vercel AI Gateway when hosted
+src/hooks/useAutopilot.ts  the captioned 90-second story; disruption beats are data
+server/ai.ts            model bridge (Gemini, AI Gateway or Ollama), guardrails, rate limiter
 api/ai.ts               Vercel function for POST /api/ai
 server/serve.ts         container server for Cloud Run (static build + /api/ai)
 src/components/*        MapLibre map, India panel + rain timeline, KPIs, agents, revision card, tables
 scripts/build_data.py   compacts the OSM extract into public/data/graph.bin (~4 MB)
 ```
 
-**Safety by construction.** `commitDelivery()` is the only path that creates a delivery. It checks on-hand stock net of reservations, vehicle capacity, that the vehicle is idle at the depot, that the route avoids closures and flooded edges, and that the request is not over-committed. A failed check is logged and nothing is committed. AI output passes a separate gate: unknown ids are dropped, missing needs are appended, and critical needs can never be ranked below lower priority bands. Every command carries an id, so a repeated click or retry is a no-op.
+**Safety by construction.** `commitDelivery()` in `agents/dispatch.ts` is the only path that creates a delivery. It checks on-hand stock net of reservations, vehicle capacity, that the vehicle is idle at the depot, that the route avoids closures and flooded edges, and that the request is not over-committed. A failed check is logged and nothing is committed. AI output passes a separate gate: unknown ids are dropped, missing needs are appended, and critical needs can never be ranked below lower priority bands. Every command carries an id, so a repeated click or retry is a no-op.
 
 ## Quality, security, efficiency, accessibility
 
-**Code quality.** Strict TypeScript (`strict`, `noUnusedLocals`) across app, server and tests. The engine is a pure command reducer with no I/O (`apply(state, command, ctx)`), so every agent decision is reproducible and testable. One function, `commitDelivery()`, is the only way a delivery is created. Modules are split by responsibility (graph, scenario, engine, weather, theatre builder, AI bridge, server, UI). CI runs typecheck, tests and build on every push.
+**Code quality.** Strict TypeScript (`strict`, `noUnusedLocals`) across app, server and tests, and [oxlint](https://oxc.rs) (correctness rules as errors, React hook rules, zero warnings allowed). The engine is a pure command reducer with no I/O (`apply(state, command, ctx)`), so every agent decision is reproducible and testable. Each agent is one module with one job; shared state queries live in `ledger.ts`, so no agent reaches into another's internals. One function, `commitDelivery()`, is the only way a delivery is created. The Autopilot script lives in its own hook, with its disruption beats as data. CI runs lint, typecheck, tests and build on every push.
 
-**Security.** Content-Security-Policy limited to this origin, the OpenFreeMap tile host and the Open-Meteo API, plus HSTS, `nosniff`, `X-Frame-Options: DENY`, a referrer policy and a permissions policy (`vercel.json`, `server/serve.ts`). `/api/ai` accepts only POST, caps the body at 30 KB and the snapshot at 24 KB, validates the task, and never exposes model keys to the browser (server-side key or Vercel OIDC). Model output is untrusted: request ids must match `REQ-<digits>` and exist, rankings cannot demote critical needs, and briefs citing numbers absent from the engine data are rejected. The container server blocks path traversal and fails closed on errors. `npm audit` reports 0 vulnerabilities in production dependencies.
+**Security.** Content-Security-Policy limited to this origin, the OpenFreeMap tile host and the Open-Meteo API, plus HSTS, `nosniff`, `X-Frame-Options: DENY`, a referrer policy and a permissions policy (`vercel.json`, `server/serve.ts`). `/api/ai` accepts only POST, caps the body at 30 KB and the snapshot at 24 KB, validates the task, rate-limits model calls (40 a minute per client, 400 per instance, then `429` with `Retry-After`) so nobody can run up the AI bill, and never exposes model keys to the browser (server-side key or Vercel OIDC). Model output is untrusted: request ids must match `REQ-<digits>` and exist, rankings cannot demote critical needs, and briefs citing numbers absent from the engine data are rejected. The container server blocks path traversal and fails closed on errors. `npm audit` reports 0 vulnerabilities in production dependencies.
 
-**Efficiency.** The 53,531-node road graph ships as a 3.9 MB typed-array binary (CSR adjacency) instead of GeoJSON. Snapping uses a spatial grid index; A\* uses a binary heap with an expansion cap; per-edge flood hazard is cached per zone set. The forecast request is de-duplicated, cached for 45 minutes and backed by a bundled snapshot. The city builder and vector-tile decoders load only when a city is deployed, and MapLibre, React and UI libraries are split into separate chunks served with immutable caching.
+**Efficiency.** The 53,531-node road graph ships as a 3.9 MB typed-array binary (CSR adjacency) instead of GeoJSON. Snapping uses a spatial grid index; A\* uses a binary heap with an expansion cap; per-edge flood hazard is cached per zone set. The forecast request is de-duplicated, cached for 45 minutes and backed by a bundled snapshot; live theatre conditions are fetched once per theatre, keyed by coordinates rather than object identity (the engine clones state on every tick). The city builder and vector-tile decoders load only when a city is deployed, and MapLibre, React and UI libraries are split into separate chunks served with immutable caching.
 
 **Accessibility.** Skip link, landmarks (`nav`, `main`, `header`, `aside`), labelled controls and toggle states (`aria-pressed`), live regions for autopilot captions and loading progress, visible keyboard focus, Escape to cancel the road tool, `prefers-reduced-motion` support, contrast-checked colours, and text alternatives to the map in the Requests, Supply, Fleet and Activity views.
 
@@ -106,7 +111,8 @@ scripts/build_data.py   compacts the OSM extract into public/data/graph.bin (~4 
 ```bash
 npm install
 npm run dev            # http://127.0.0.1:5173
-npm test               # 26 tests: engine, theatre builder, weather, AI guardrails, server
+npm run lint           # oxlint, zero warnings allowed
+npm test               # 29 tests: engine, theatre builder, weather, AI guardrails + rate limit, server
 npm run test:coverage  # line / branch / function coverage (about 80% / 85% / 93%)
 npm run build          # static build + /api/ai function for Vercel
 ```
@@ -117,7 +123,7 @@ npm run build          # static build + /api/ai function for Vercel
 gcloud run deploy relay --source . --region asia-south1 --allow-unauthenticated
 ```
 
-**AI.** With [Ollama](https://ollama.com) running and `qwen3.5:2b` pulled, the dev server connects automatically (`RELAY_MODEL` and `OLLAMA_URL` override the defaults). When hosted, set `AI_GATEWAY_API_KEY` or use Vercel OIDC; `RELAY_HOSTED_MODEL` picks the model. Without a model the app runs fully on the deterministic agents and says so in the header.
+**AI.** Set `GEMINI_API_KEY` (a [Google AI Studio](https://aistudio.google.com/apikey) key; the free tier is enough) and RELAY calls Gemini through Google's OpenAI-compatible endpoint; `RELAY_GEMINI_MODEL` picks the model (default `gemini-flash-latest`). Alternatively set `AI_GATEWAY_API_KEY` or use Vercel OIDC for the Vercel AI Gateway (`RELAY_HOSTED_MODEL`). Locally, with [Ollama](https://ollama.com) running and `qwen3.5:2b` pulled, the dev server connects automatically (`RELAY_MODEL` and `OLLAMA_URL` override the defaults). Without a model the app runs fully on the deterministic agents and says so in the header.
 
 ## Data and honesty
 
@@ -131,7 +137,7 @@ gcloud run deploy relay --source . --region asia-south1 --allow-unauthenticated
 
 `tests/engine.test.ts` loads the real graph and checks the following after every command: contiguous road routes, no negative stock, reservations never above stock, no over-commitment, capacity limits, one delivery per vehicle, no route through a closed road, and no driving through flood water. It also covers idempotency, re-routing after a closure, re-sourcing after stock loss, and a 4-hour run where every reachable request is fulfilled.
 
-`tests/ai.test.ts` stubs the model and proves the guardrails: invented request ids are dropped, a reply with no usable ranking is refused, a brief citing numbers that are not in the engine data is retried once with feedback and then rejected (422), and outages or oversized inputs fail closed.
+`tests/ai.test.ts` stubs the model and proves the guardrails: invented request ids are dropped, a reply with no usable ranking is refused, a brief citing numbers that are not in the engine data is retried once with feedback and then rejected (422), and outages or oversized inputs fail closed. It also checks that `GEMINI_API_KEY` routes to Google's endpoint with the key only in the server-side header, that a client gets 40 model calls a minute before a `429` with `Retry-After`, and that the limiter's windows reset and its client map stays bounded.
 
 `tests/server.test.ts` starts the Cloud Run server on a temporary build: security headers including a Content-Security-Policy, immutable caching for hashed assets, SPA fallback, a path-traversal attempt (403), and `/api/ai` method, size, JSON and task validation.
 

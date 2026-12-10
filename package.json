@@ -9,7 +9,8 @@
     "typecheck": "tsc -p tsconfig.app.json",
     "test": "tsx --test tests/*.test.ts",
     "data:build": "python3 -I scripts/build_data.py ../relay-map-assets public/data",
-    "test:coverage": "tsx --test --experimental-test-coverage tests/*.test.ts"
+    "test:coverage": "tsx --test --experimental-test-coverage tests/*.test.ts",
+    "lint": "oxlint --deny-warnings"
   },
   "dependencies": {
     "@fontsource/barlow-condensed": "^5.3.1",
@@ -28,6 +29,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "oxlint": "^1.97.0",
     "playwright": "^1.65.2",
     "tsx": "^4.23.15",
     "typescript": "7.0.2",

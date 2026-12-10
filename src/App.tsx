@@ -1,8 +1,8 @@
 import {
   Activity, Bot, CloudRainWind, Construction, LayoutDashboard, ListChecks, PackageX, Pause, Play, RotateCcw,
-  Clapperboard, ShieldAlert, Siren, Square, Truck, Warehouse, X, Zap,
+  Clapperboard, ShieldAlert, Siren, Square, Truck, Warehouse, Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { aiBrief, aiPlan, aiStatus, ruleBrief, type AiStatus } from './ai/client';
 import { IndiaPanel, RainTimeline } from './components/IndiaPanel';
 import { MapView, type MapMode } from './components/MapView';
@@ -11,12 +11,14 @@ import {
   ActivityView, AgentStrip, AutonomyLedger, BriefCard, DeliveriesTable, FleetView, Kpis, PriorityRequests, RequestsView,
   RevisionCard, SupplyView, Timeline, clock,
 } from './components/panels';
-import { apply, needOf, type Command } from './engine/engine';
+import { apply, needOf, type Command, type Disruption } from './engine/engine';
 import { parseGraph, type Graph } from './engine/graph';
 import { BENGALURU_SEED, createScenario, type TheatreSeed } from './engine/scenario';
 import type { TheatreTarget } from './theatre/osm';
 import type { Coordinate, OperationState } from './engine/types';
 import { SpotlightCard, SplitText } from './ui/bits';
+import { useAutopilot } from './hooks/useAutopilot';
+import { PilotCaption } from './components/PilotCaption';
 
 type View = 'overview' | 'requests' | 'supply' | 'fleet' | 'activity';
 const VIEWS: Array<{ id: View; label: string; icon: typeof Activity }> = [
@@ -37,8 +39,6 @@ export default function App() {
   const bundledGraph = useRef<Graph | null>(null);
   const seedRef = useRef<TheatreSeed>(BENGALURU_SEED);
   const deployAbort = useRef<AbortController | null>(null);
-  const pilot = useRef(0);
-  const [caption, setCaption] = useState<{ step: number; total: number; title: string; text: string } | null>(null);
   const [deploying, setDeploying] = useState<{ name: string; done: number; total: number; error?: string } | null>(null);
   const [started, setStarted] = useState(false);
   const [playing, setPlaying] = useState(true);
@@ -47,11 +47,11 @@ export default function App() {
   const [ai, setAi] = useState<AiStatus>({ available: false, kind: 'none', model: null });
   const [aiOn, setAiOn] = useState(true);
   // If the hosted model refuses (no credits or no access), say so in the header and stop calling it.
-  const aiRefused = (message: string) => { if (/HTTP 40[123]/.test(message)) setAi({ available: false, kind: 'none', model: null }); };
+  const aiRefused = useCallback((message: string) => { if (/HTTP 40[123]/.test(message)) setAi({ available: false, kind: 'none', model: null }); }, []);
   const [thinking, setThinking] = useState(false);
   const [brief, setBrief] = useState<{ text: string; source: string } | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
-  const [live, setLive] = useState<LiveWeather | null>(null);
+  const [liveFetch, setLiveFetch] = useState<{ at: string; data: LiveWeather } | null>(null);
   const [mapMode, setMapMode] = useState<MapMode>('india');
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [forecastError, setForecastError] = useState('');
@@ -61,7 +61,7 @@ export default function App() {
   const [focus, setFocus] = useState<{ lon: number; lat: number; zoom: number; key: number } | null>(null);
   const spots = useMemo(() => (forecast ? hotspots(forecast, rainScenario) : []), [forecast, rainScenario]);
   const stateRef = useRef(state);
-  stateRef.current = state;
+  useLayoutEffect(() => { stateRef.current = state; });
   const inflight = useRef(false);
   const epoch = useRef(0);
 
@@ -78,18 +78,20 @@ export default function App() {
     return () => { cancelled = true; };
   }, []);
 
-  // Live conditions at the theatre, for context only; the scenario keeps its own simulated rainfall.
-  const theatreBounds = state.theatre.bounds;
+  // Live conditions at the theatre centre, for context only; the scenario keeps its own simulated rainfall.
+  // Keyed by a coordinate string: the engine clones state on every tick, so object identity would refetch constantly.
+  const [[west, south], [east, north]] = state.theatre.bounds;
+  const liveAt = `${((south + north) / 2).toFixed(3)},${((west + east) / 2).toFixed(3)}`;
   useEffect(() => {
     let cancelled = false;
-    setLive(null);
-    const [[w, s], [e, n]] = theatreBounds;
-    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${((s + n) / 2).toFixed(3)}&longitude=${((w + e) / 2).toFixed(3)}&current=temperature_2m,precipitation,wind_speed_10m&timezone=Asia%2FKolkata`, { signal: AbortSignal.timeout(6000) })
+    const [lat, lon] = liveAt.split(',');
+    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,precipitation,wind_speed_10m&timezone=Asia%2FKolkata`, { signal: AbortSignal.timeout(6000) })
       .then(r => r.json())
-      .then(j => { if (!cancelled && j?.current) setLive({ temp: j.current.temperature_2m, rain: j.current.precipitation, wind: j.current.wind_speed_10m }); })
-      .catch(() => { /* optional */ });
+      .then(j => { if (!cancelled && j?.current) setLiveFetch({ at: liveAt, data: { temp: j.current.temperature_2m, rain: j.current.precipitation, wind: j.current.wind_speed_10m } }); })
+      .catch(() => { /* optional context */ });
     return () => { cancelled = true; };
-  }, [theatreBounds]);
+  }, [liveAt]);
+  const live = liveFetch?.at === liveAt ? liveFetch.data : null;
 
   useEffect(() => {
     const onHash = () => { const h = location.hash.slice(1); if (VIEWS.some(v => v.id === h)) setView(h as View); };
@@ -114,7 +116,7 @@ export default function App() {
       if (e instanceof Error) aiRefused(e.message);
       if (epoch.current === myEpoch) setBrief({ text: ruleBrief(stateRef.current), source: e instanceof Error && e.message.startsWith('brief rejected') ? `Deterministic summary · AI draft failed the grounding check (${e.message.replace('brief rejected: ', '')})` : `Deterministic summary (AI unavailable: ${e instanceof Error ? e.message : 'error'})` });
     } finally { setBriefBusy(false); }
-  }, []);
+  }, [aiRefused]);
 
   const runCycle = useCallback(async (trigger: string) => {
     if (!graph || inflight.current) return;
@@ -132,7 +134,7 @@ export default function App() {
     if (epoch.current === myEpoch) send({ type: 'coordinate', id: uid(), trigger, ai: plan });
     inflight.current = false;
     if (epoch.current === myEpoch) void refreshBrief(aiOn && ai.available);
-  }, [graph, aiOn, ai.available, send, refreshBrief]);
+  }, [graph, aiOn, ai.available, send, refreshBrief, aiRefused]);
 
   // Autonomous loop: any agent can request a cycle; the Coordinator runs it.
   useEffect(() => {
@@ -203,69 +205,20 @@ export default function App() {
       return false;
     }
   };
-  const disrupt = (type: 'bridgeClosure' | 'depotShortage' | 'rainSurge' | 'sosRequest' | 'unsafeArea') => send({ type, id: uid() });
+  const disrupt = (type: Disruption) => send({ type, id: uid() });
   const closeRoad = (c: Coordinate) => send({ type: 'closeRoadAt', id: uid(), coordinate: c });
 
-  // Autopilot: plays the whole story hands-free with captions. Only the disasters are scripted;
-  // every allocation, route and re-plan is still made by the agents in real time.
-  const latest = useRef({ start, disrupt, deployTo, openBundled, spots });
-  latest.current = { start, disrupt, deployTo, openBundled, spots };
-  const stopPilot = () => { pilot.current++; setCaption(null); };
-  const autopilot = async () => {
-    const run = ++pilot.current;
-    const alive = () => pilot.current === run;
-    const sleep = (ms: number) => new Promise(r => window.setTimeout(r, ms));
-    const hold = async (ms: number) => { const end = Date.now() + ms; while (alive() && Date.now() < end) await sleep(200); return alive(); };
-    const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (alive() && Date.now() < end && !ok()) await sleep(250); return alive(); };
-    const say = (step: number, title: string, text: string) => {
-      if (!alive()) return;
-      setCaption({ step, total: STEPS, title, text });
-      // Keep the map in view: the story happens there.
-      window.setTimeout(() => document.querySelector('.map-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
-    };
-    const STEPS = 8;
-    if (location.hash !== '#overview') location.hash = 'overview';
-    setView('overview');
-
-    setMapMode('india'); setRainScenario('cyclone'); setHour(0); setRainPlaying(true);
-    say(1, 'India flood watch', 'Live 48-hour Open-Meteo rain forecast for all of India. A simulated Bay of Bengal cyclone makes landfall near Chennai, and states light up as rainfall crosses IMD thresholds.');
-    if (!await hold(9000)) return;
-
-    const top = latest.current.spots[0];
-    say(2, `Deploy the swarm to ${top?.name ?? 'the worst-hit city'}`, 'RELAY builds a live operation from OpenStreetMap in seconds: real roads become the routing graph, real schools and halls become shelters, real lakes and rivers become flood zones.');
-    const ok = top ? await latest.current.deployTo(top) : false;
-    if (!alive()) return;
-    if (!ok) {
-      say(2, 'Offline fallback', 'Live map data is unreachable from here, so RELAY switches to its bundled Bengaluru East theatre.');
-      latest.current.openBundled();
-    }
-    if (!await hold(3500)) return;
-
-    say(3, 'Six agents take over', 'Weather, Demand, Supply, Routing, Dispatch and Coordinator plan the first cycle. The AI ranks needs; code checks stock, capacity and flood safety before any vehicle moves.');
-    latest.current.start();
-    if (!await until(() => stateRef.current.deliveries.some(d => d.status === 'en_route'), 25000)) return;
-    if (!await hold(7000)) return;
-
-    latest.current.disrupt('bridgeClosure');
-    say(4, 'A bridge closes', "A bridge ahead of a loaded truck closes. Routing re-plans from the truck's current position and shows its evidence: before and after ETA, rejected paths, checks passed.");
-    if (!await hold(9000)) return;
-
-    latest.current.disrupt('rainSurge');
-    say(5, 'Lakes overflow', 'Rainfall surges to 88 mm/h. Flooded roads become impassable; every route through them is revised, or the vehicle holds and escalates.');
-    if (!await hold(9000)) return;
-
-    latest.current.disrupt('unsafeArea');
-    say(6, 'Conflict: unsafe area', 'Hostilities are reported across a busy corridor. Relief convoys are barred, vehicles route around it, and shelters inside wait for a negotiated humanitarian corridor.');
-    if (!await hold(9000)) return;
-
-    latest.current.disrupt('sosRequest');
-    say(7, 'Hospital SOS', 'A hospital needs 150 trauma kits. The swarm sends what exists and reports the exact shortfall instead of pretending.');
-    if (!await hold(9000)) return;
-
-    say(8, 'No human dispatched a vehicle', 'Every allocation, route and re-plan was made by the agents and passed the safety gate. The autonomy ledger counts it; the Activity log shows every decision.');
-    if (!await hold(12000)) return;
-    setCaption(null);
-  };
+  // Autopilot: plays the whole story hands-free; the agents still make every decision live.
+  const { caption, play: autopilot, stop: stopPilot } = useAutopilot({
+    showIndia: () => {
+      if (location.hash !== '#overview') location.hash = 'overview';
+      setView('overview');
+      setMapMode('india'); setRainScenario('cyclone'); setHour(0); setRainPlaying(true);
+    },
+    topHotspot: () => spots[0],
+    deployTo, openBundled, start, disrupt,
+    vehicleEnRoute: () => stateRef.current.deliveries.some(d => d.status === 'en_route'),
+  });
 
   if (loadError) return <div className="loading">Could not load the road graph: {loadError}</div>;
 
@@ -380,14 +333,7 @@ export default function App() {
           routing ignores turn restrictions and real-time flood passability. Language-model output is advisory: stock, capacity and road-safety checks are enforced in code.
         </p>
       </main>
-      {caption && (
-        <div className="pilot" role="status" aria-live="polite">
-          <span className="pilot-step mono">{caption.step}/{caption.total}</span>
-          <div className="pilot-body"><b>{caption.title}</b><span>{caption.text}</span></div>
-          <div className="pilot-dots" aria-hidden>{Array.from({ length: caption.total }, (_, i) => <i key={i} className={i < caption.step ? 'on' : ''} />)}</div>
-          <button className="btn icon" onClick={stopPilot} aria-label="Stop autopilot" title="Stop autopilot"><X size={14} /></button>
-        </div>
-      )}
+      {caption && <PilotCaption caption={caption} onStop={stopPilot} />}
     </div>
   );
 }

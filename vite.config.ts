@@ -2,7 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { handleAi } from './server/ai.js';
 
-// Serves POST /api/ai during `vite dev` / `vite preview`, backed by local Ollama.
+// Serves POST /api/ai during `vite dev` / `vite preview` (local Ollama, or Gemini when GEMINI_API_KEY is set).
 function relayAi(): Plugin {
   const middleware = (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, next: () => void) => {
     if (req.url !== '/api/ai' || req.method !== 'POST') return next();
@@ -11,10 +11,11 @@ function relayAi(): Plugin {
     req.on('end', async () => {
       let body: unknown = null;
       try { body = JSON.parse(raw); } catch { /* handled below */ }
-      const result = await handleAi(body, process.env);
+      const result = await handleAi(body, process.env, undefined, req.socket.remoteAddress ?? 'local');
       res.statusCode = result.status;
       res.setHeader('content-type', 'application/json');
       res.setHeader('cache-control', 'no-store');
+      for (const [name, value] of Object.entries(result.headers ?? {})) res.setHeader(name, value);
       res.end(JSON.stringify(result.json));
     });
   };

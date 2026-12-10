@@ -1,9 +1,9 @@
-// Coordinator language-model bridge, shared by the Vite dev server and the Vercel function.
-// The model only proposes a ranking or writes a brief. src/engine/engine.ts validates
+// Coordinator language-model bridge, shared by the Vite dev server, the Vercel function and the
+// container server. The model only proposes a ranking or writes a brief. The engine validates
 // every proposal; the model can never change stock, capacity or routes directly.
 
 type Env = Record<string, string | undefined>;
-export interface AiResult { status: number; json: unknown }
+export interface AiResult { status: number; json: unknown; headers?: Record<string, string> }
 
 const PLAN_SYSTEM = `You are the Coordinator agent of RELAY, a flood-relief logistics swarm (a labelled simulation; the operation area is the "theatre" field).
 Specialist agents have reported: Weather (rain, flood zones), Demand (open shelter needs), Supply (depot stock), Routing (closures) and Dispatch (idle vehicles).
@@ -19,11 +19,18 @@ Reply as JSON: {"brief": "the four lines separated by \\n"}.`;
 const PLAN_SCHEMA = { type: 'object', properties: { order: { type: 'array', items: { type: 'string' } }, rationale: { type: 'string' } }, required: ['order', 'rationale'] };
 const BRIEF_SCHEMA = { type: 'object', properties: { brief: { type: 'string' } }, required: ['brief'] };
 
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+
+/**
+ * Which model to call, in order: Gemini (GEMINI_API_KEY), Vercel AI Gateway (key or OIDC token),
+ * then a local Ollama model in development. RELAY_AI=off disables the model; RELAY_AI=local forces Ollama.
+ */
 function provider(env: Env, oidc?: string) {
   if (env.RELAY_AI === 'off') return null;
-  const gatewayKey = env.AI_GATEWAY_API_KEY || oidc || env.VERCEL_OIDC_TOKEN;
-  if (gatewayKey && env.RELAY_AI !== 'local') {
-    return { kind: 'gateway' as const, url: 'https://ai-gateway.vercel.sh/v1/chat/completions', key: gatewayKey, model: env.RELAY_HOSTED_MODEL || 'openai/gpt-4.1-mini' };
+  if (env.RELAY_AI !== 'local') {
+    if (env.GEMINI_API_KEY) return { kind: 'gemini' as const, url: GEMINI_URL, key: env.GEMINI_API_KEY, model: env.RELAY_GEMINI_MODEL || 'gemini-flash-latest' };
+    const gatewayKey = env.AI_GATEWAY_API_KEY || oidc || env.VERCEL_OIDC_TOKEN;
+    if (gatewayKey) return { kind: 'gateway' as const, url: 'https://ai-gateway.vercel.sh/v1/chat/completions', key: gatewayKey, model: env.RELAY_HOSTED_MODEL || 'openai/gpt-4.1-mini' };
   }
   if (env.VERCEL) return null; // no local model exists on a hosted deployment
   return { kind: 'ollama' as const, url: `${env.OLLAMA_URL || 'http://127.0.0.1:11434'}/api/chat`, key: '', model: env.RELAY_MODEL || 'qwen3.5:2b' };
@@ -41,10 +48,18 @@ async function chat(p: NonNullable<ReturnType<typeof provider>>, system: string,
     const data = await res.json() as { message?: { content?: string } };
     return data.message?.content ?? '';
   }
+  // OpenAI-compatible chat completions (Gemini and the Vercel AI Gateway). Gemini models reason
+  // before answering, so they get a low reasoning effort and room for the answer after it.
+  const gemini = p.kind === 'gemini';
   const res = await fetch(p.url, {
     method: 'POST', signal,
     headers: { 'content-type': 'application/json', authorization: `Bearer ${p.key}` },
-    body: JSON.stringify({ model: p.model, temperature: 0.2, max_tokens: 400, response_format: { type: 'json_schema', json_schema: { name: 'reply', schema } }, messages }),
+    body: JSON.stringify({
+      model: p.model, temperature: 0.2, max_tokens: gemini ? 2048 : 400,
+      response_format: { type: 'json_schema', json_schema: { name: 'reply', schema } },
+      ...(gemini ? { reasoning_effort: 'low' } : {}),
+      messages,
+    }),
   });
   if (!res.ok) throw new Error(`Hosted model returned HTTP ${res.status}`);
   const data = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
@@ -65,7 +80,33 @@ export function unsupportedNumbers(text: string, data: string): string[] {
   return [...new Set(cited.filter(n => Number(n) > 4 && !known.has(n) && !known.has(String(Math.round(Number(n))))))];
 }
 
-export async function handleAi(body: unknown, env: Env, oidc?: string): Promise<AiResult> {
+/**
+ * Fixed-window rate limiter keyed by client. Returns 0 when the call is allowed, otherwise the
+ * seconds to wait. It lives in memory, so it bounds each server instance; the client map is capped.
+ */
+export function createRateLimiter(limit: number, windowMs: number, maxClients = 5000) {
+  const windows = new Map<string, { start: number; count: number }>();
+  return (client: string, now = Date.now()): number => {
+    let w = windows.get(client);
+    if (!w || now - w.start >= windowMs) {
+      if (!w && windows.size >= maxClients) {
+        for (const [key, old] of windows) if (now - old.start >= windowMs) windows.delete(key);
+        if (windows.size >= maxClients) windows.delete(windows.keys().next().value as string);
+      }
+      w = { start: now, count: 0 };
+      windows.set(client, w);
+    }
+    w.count++;
+    return w.count <= limit ? 0 : Math.max(1, Math.ceil((w.start + windowMs - now) / 1000));
+  };
+}
+
+// Model calls cost money: 40 a minute per client (an Autopilot run needs about 30), 400 per instance.
+const perClient = createRateLimiter(40, 60_000);
+const perInstance = createRateLimiter(400, 60_000);
+
+/** POST /api/ai. `client` identifies the caller (its IP) for rate limiting. */
+export async function handleAi(body: unknown, env: Env, oidc?: string, client = 'anonymous'): Promise<AiResult> {
   if (!body || typeof body !== 'object') return { status: 400, json: { error: 'Expected a JSON body' } };
   const { task, snapshot } = body as { task?: unknown; snapshot?: unknown };
   if (task !== 'plan' && task !== 'brief' && task !== 'status') return { status: 400, json: { error: 'Unknown task' } };
@@ -74,6 +115,8 @@ export async function handleAi(body: unknown, env: Env, oidc?: string): Promise<
   if (!p) return { status: 503, json: { error: 'No language model configured' } };
   const data = JSON.stringify(snapshot ?? {});
   if (data.length > 24000) return { status: 413, json: { error: 'Snapshot too large' } };
+  const wait = perClient(client) || perInstance('*');
+  if (wait) return { status: 429, json: { error: 'Too many AI requests; try again shortly' }, headers: { 'retry-after': String(wait) } };
   const timeout = p.kind === 'ollama' ? 45000 : 20000;
   try {
     if (task === 'plan') {

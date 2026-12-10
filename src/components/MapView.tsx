@@ -3,7 +3,7 @@ import { Map as MLMap, Marker, NavigationControl, Popup, ScaleControl, setWorker
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { Construction, Crosshair } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { requestStatus } from '../engine/engine';
 import { ITEMS, type Coordinate, type FloodZone, type OperationState } from '../engine/types';
 import { cycloneCentre, rainValue, type Forecast, type Hotspot, type RainScenario } from '../weather/india';
@@ -89,12 +89,11 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
   const [loaded, setLoaded] = useState(false);
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(closing);
-  closingRef.current = closing;
   const closeRef = useRef(onCloseRoad);
-  closeRef.current = onCloseRoad;
-  const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
   const pickRef = useRef(onPickCity);
-  pickRef.current = onPickCity;
+  // Map event handlers are bound once; they read the latest props through these refs.
+  useLayoutEffect(() => { closingRef.current = closing; closeRef.current = onCloseRoad; pickRef.current = onPickCity; });
+  const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
 
   useEffect(() => {
     if (!container.current) return;
@@ -177,7 +176,8 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
     m.on('mouseleave', 'city-dot', () => { m.getCanvas().style.cursor = ''; });
     m.on('load', () => setLoaded(true));
     map.current = m;
-    return () => { m.remove(); map.current = null; markers.current.clear(); };
+    const placed = markers.current;
+    return () => { m.remove(); map.current = null; placed.clear(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -243,8 +243,8 @@ export function MapView({ state, ready, onCloseRoad, onSelectVehicle, mode = 'th
     const features: GeoJSON.Feature[] = state.vehicles.map(v => {
       const d = state.deliveries.find(x => x.id === v.deliveryId);
       const r = d && state.requests.find(x => x.id === d.requestId);
-      const label = v.status === 'available' ? `${v.type} · idle at ${v.depotId}` : v.status === 'returning' ? `Returning to ${v.depotId}` : `${d ? `${d.quantity} ${ITEMS[d.item].unit} ${ITEMS[d.item].label.toLowerCase()}` : ''} → ${r?.shelter ?? ''}${v.status === 'held' ? ' (holding)' : ''}`;
-      return { type: 'Feature', properties: { id: v.id, status: v.status, label }, geometry: { type: 'Point', coordinates: v.coordinate } };
+      const vehicleLabel = v.status === 'available' ? `${v.type} · idle at ${v.depotId}` : v.status === 'returning' ? `Returning to ${v.depotId}` : `${d ? `${d.quantity} ${ITEMS[d.item].unit} ${ITEMS[d.item].label.toLowerCase()}` : ''} → ${r?.shelter ?? ''}${v.status === 'held' ? ' (holding)' : ''}`;
+      return { type: 'Feature', properties: { id: v.id, status: v.status, label: vehicleLabel }, geometry: { type: 'Point', coordinates: v.coordinate } };
     });
     (m.getSource('vehicles') as GeoJSONSource).setData({ type: 'FeatureCollection', features });
   }, [loaded, state.vehicles, state.deliveries, state.requests]);

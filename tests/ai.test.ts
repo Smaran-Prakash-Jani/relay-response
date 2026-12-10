@@ -2,7 +2,7 @@
 // and anything it invents (unknown ids, numbers not in the data) is filtered or rejected.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleAi } from '../server/ai';
+import { createRateLimiter, handleAi } from '../server/ai';
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -59,4 +59,41 @@ test('model outage and oversized snapshots fail closed', async () => {
   assert.equal((await handleAi({ task: 'plan', snapshot: { blob: 'x'.repeat(25_000) } }, local)).status, 413);
   assert.equal((await handleAi('just text', local)).status, 400);
   assert.equal(((await handleAi({ task: 'status' }, { VERCEL: '1' })).json as { available: boolean }).available, false, 'no local model on a hosted deploy');
+});
+
+test('gemini: GEMINI_API_KEY selects Google\'s OpenAI-compatible endpoint, with the key only in the server-side header', async () => {
+  const status = await handleAi({ task: 'status' }, { GEMINI_API_KEY: 'test-key' });
+  assert.deepEqual(status.json, { available: true, kind: 'gemini', model: 'gemini-flash-latest' });
+  let seen: { url: string; auth: string | null; body: Record<string, unknown> } | null = null;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    seen = { url, auth: new Headers(init.headers).get('authorization'), body: JSON.parse(String(init.body)) };
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ order: ['REQ-1041'], rationale: 'Largest shelter.' }) } }] });
+  }) as typeof fetch;
+  const out = await handleAi({ task: 'plan', snapshot }, { GEMINI_API_KEY: 'test-key', RELAY_GEMINI_MODEL: 'gemini-test' }, undefined, 'gemini-client');
+  assert.equal(out.status, 200);
+  assert.equal((out.json as { model: string }).model, 'gemini-test');
+  const call = seen as unknown as { url: string; auth: string | null; body: Record<string, unknown> };
+  assert.equal(call.url, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert.equal(call.auth, 'Bearer test-key');
+  assert.equal(call.body.reasoning_effort, 'low');
+  assert.equal(JSON.stringify(out.json).includes('test-key'), false, 'the key never reaches the browser');
+});
+
+test('rate limit: a client gets 40 model calls a minute, then 429 with Retry-After; status checks are free', async () => {
+  fakeModel({ order: ['REQ-1041'], rationale: 'ok' });
+  for (let i = 0; i < 40; i++) assert.equal((await handleAi({ task: 'plan', snapshot }, local, undefined, 'burst-client')).status, 200);
+  const blocked = await handleAi({ task: 'plan', snapshot }, local, undefined, 'burst-client');
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers?.['retry-after']) >= 1);
+  assert.equal((await handleAi({ task: 'status' }, local, undefined, 'burst-client')).status, 200);
+  assert.equal((await handleAi({ task: 'plan', snapshot }, local, undefined, 'another-client')).status, 200, 'other clients are unaffected');
+});
+
+test('rate limiter: windows reset, retry time counts down, and the client map stays bounded', () => {
+  const limit = createRateLimiter(2, 1000, 3);
+  assert.equal(limit('a', 0), 0);
+  assert.equal(limit('a', 100), 0);
+  assert.equal(limit('a', 200), 1, 'third call in the window waits about a second');
+  assert.equal(limit('a', 1000), 0, 'a new window starts after windowMs');
+  for (const c of ['b', 'c', 'd', 'e']) assert.equal(limit(c, 1000), 0, 'new clients still admitted when the map is full');
 });

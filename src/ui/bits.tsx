@@ -8,7 +8,7 @@ export function CountUp({ value, decimals = 0, suffix = '' }: { value: number; d
   const [shown, setShown] = useState(value);
   const from = useRef(value);
   useEffect(() => {
-    if (reduce) { setShown(value); from.current = value; return; }
+    if (reduce) { from.current = value; return; }
     const controls = animate(from.current, value, {
       duration: 0.9,
       ease: [0.16, 1, 0.3, 1],
@@ -17,7 +17,7 @@ export function CountUp({ value, decimals = 0, suffix = '' }: { value: number; d
     from.current = value;
     return () => controls.stop();
   }, [value, reduce]);
-  return <span>{shown.toLocaleString('en-IN', { maximumFractionDigits: decimals, minimumFractionDigits: decimals })}{suffix}</span>;
+  return <span>{(reduce ? value : shown).toLocaleString('en-IN', { maximumFractionDigits: decimals, minimumFractionDigits: decimals })}{suffix}</span>;
 }
 
 export function SplitText({ text, className, delay = 0 }: { text: string; className?: string; delay?: number }) {

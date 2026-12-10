@@ -1,7 +1,7 @@
 import { aiSnapshot, metrics, fmtQty, type AiPlan } from '../engine/engine';
 import type { OperationState } from '../engine/types';
 
-export interface AiStatus { available: boolean; kind: 'ollama' | 'gateway' | 'none'; model: string | null }
+export interface AiStatus { available: boolean; kind: 'ollama' | 'gemini' | 'gateway' | 'none'; model: string | null }
 
 async function post<T>(task: string, snapshot: unknown, timeoutMs: number): Promise<T> {
   const res = await fetch('/api/ai', {

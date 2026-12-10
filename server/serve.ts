@@ -57,14 +57,21 @@ async function readBody(req: IncomingMessage): Promise<string | null> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** The caller's address: the last X-Forwarded-For entry (appended by Cloud Run's front end), else the socket. */
+function clientOf(req: IncomingMessage) {
+  const forwarded = req.headers['x-forwarded-for'];
+  const last = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded ?? '').split(',').map(x => x.trim()).filter(Boolean).at(-1);
+  return last || req.socket.remoteAddress || 'unknown';
+}
+
 async function api(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'POST') return send(res, 405, JSON.stringify({ error: 'Method not allowed' }), { 'content-type': 'application/json', allow: 'POST' });
   const text = await readBody(req);
   if (text === null) return send(res, 413, JSON.stringify({ error: 'Body too large' }), { 'content-type': 'application/json' });
   let body: unknown;
   try { body = JSON.parse(text); } catch { return send(res, 400, JSON.stringify({ error: 'Invalid JSON' }), { 'content-type': 'application/json' }); }
-  const result = await handleAi(body, process.env);
-  send(res, result.status, JSON.stringify(result.json), { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  const result = await handleAi(body, process.env, undefined, clientOf(req));
+  send(res, result.status, JSON.stringify(result.json), { 'content-type': 'application/json', 'cache-control': 'no-store', ...result.headers });
 }
 
 async function file(req: IncomingMessage, res: ServerResponse) {
