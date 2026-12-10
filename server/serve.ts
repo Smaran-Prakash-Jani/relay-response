@@ -3,6 +3,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { handleAi } from './ai';
 
 const ROOT = resolve(process.env.RELAY_DIST ?? 'dist');
@@ -16,7 +17,23 @@ const TYPES: Record<string, string> = {
   '.geojson': 'application/geo+json', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
 };
 
+/** Only the app itself, the OpenFreeMap tile host and the Open-Meteo API may be contacted. */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' https://tiles.openfreemap.org https://api.open-meteo.com",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
 export const SECURITY_HEADERS: Record<string, string> = {
+  'content-security-policy': CONTENT_SECURITY_POLICY,
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'strict-origin-when-cross-origin',
@@ -72,7 +89,15 @@ async function file(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
-createServer((req, res) => {
-  const handler = req.url?.startsWith('/api/ai') ? api : file;
-  handler(req, res).catch(() => { if (!res.headersSent) send(res, 500, 'Server error'); else res.end(); });
-}).listen(PORT, () => console.log(`RELAY listening on :${PORT}`));
+/** The HTTP server: POST /api/ai goes to the model bridge, everything else is the static build. */
+export function createRelayServer() {
+  return createServer((req, res) => {
+    const handler = req.url?.startsWith('/api/ai') ? api : file;
+    handler(req, res).catch(() => { if (!res.headersSent) send(res, 500, 'Server error'); else res.end(); });
+  });
+}
+
+// Listen only when run directly (tests import the server without binding a port).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  createRelayServer().listen(PORT, () => console.log(`RELAY listening on :${PORT}`));
+}

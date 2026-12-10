@@ -56,7 +56,8 @@ scripts/build_data.py   compacts the OSM extract into public/data/graph.bin (~4 
 ```bash
 npm install
 npm run dev            # http://127.0.0.1:5173
-npm test               # engine tests on the real road graph + offline theatre-builder tests
+npm test               # 26 tests: engine, theatre builder, weather, AI guardrails, server
+npm run test:coverage  # line / branch / function coverage (about 80% / 85% / 93%)
 npm run build          # static build + /api/ai function for Vercel
 ```
 
@@ -79,5 +80,11 @@ gcloud run deploy relay --source . --region asia-south1 --allow-unauthenticated
 ## Tests
 
 `tests/engine.test.ts` loads the real graph and checks the following after every command: contiguous road routes, no negative stock, reservations never above stock, no over-commitment, capacity limits, one delivery per vehicle, no route through a closed road, and no driving through flood water. It also covers idempotency, re-routing after a closure, re-sourcing after stock loss, and a 4-hour run where every reachable request is fulfilled.
+
+`tests/ai.test.ts` stubs the model and proves the guardrails: invented request ids are dropped, a reply with no usable ranking is refused, a brief citing numbers that are not in the engine data is retried once with feedback and then rejected (422), and outages or oversized inputs fail closed.
+
+`tests/server.test.ts` starts the Cloud Run server on a temporary build: security headers including a Content-Security-Policy, immutable caching for hashed assets, SPA fallback, a path-traversal attempt (403), and `/api/ai` method, size, JSON and task validation.
+
+`tests/weather.test.ts` checks the IMD category thresholds, the ×3 and cyclone what-ifs, hotspot ranking and the one-entry-per-state rule.
 
 `tests/theatre.test.ts` runs offline on synthetic tile data: the tile-to-graph builder must keep only the strongly connected road network (one-way dead ends pruned), the generated scenario must use the named places, dispatch vehicles and complete deliveries, and the same place must always produce the same scenario.
