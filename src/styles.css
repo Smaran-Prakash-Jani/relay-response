@@ -369,3 +369,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .skip-link { position: absolute; z-index: 100; left: 12px; top: -48px; padding: 8px 14px; border-radius: 8px; background: var(--teal); color: #121619; font-weight: 600; text-decoration: none; transition: top 0.15s ease; }
 .skip-link:focus { top: 12px; }
 main:focus { outline: none; }
+
+/* ── driver SMS column (Fleet view) ── */
+.sms-copy { height: 28px; padding: 0 9px; font: 500 11px var(--mono); }
+.reply-BLK, .reply-HELP { color: var(--coral) !important; }
+.reply-DLV, .reply-ACK { color: var(--teal) !important; }
+.card-meta a { color: var(--teal); }

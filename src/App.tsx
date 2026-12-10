@@ -1,6 +1,6 @@
 import {
   Activity, Bot, CloudRainWind, Construction, LayoutDashboard, ListChecks, PackageX, Pause, Play, RotateCcw,
-  Clapperboard, ShieldAlert, Siren, Square, Truck, Warehouse, Zap,
+  Clapperboard, MessageSquareText, ShieldAlert, Siren, Square, Truck, Warehouse, Zap, LifeBuoy,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { aiBrief, aiPlan, aiStatus, ruleBrief, type AiStatus } from './ai/client';
@@ -19,6 +19,7 @@ import type { Coordinate, OperationState } from './engine/types';
 import { SpotlightCard, SplitText } from './ui/bits';
 import { useAutopilot } from './hooks/useAutopilot';
 import { PilotCaption } from './components/PilotCaption';
+import { useBridge } from './hooks/useBridge';
 
 type View = 'overview' | 'requests' | 'supply' | 'fleet' | 'activity';
 const VIEWS: Array<{ id: View; label: string; icon: typeof Activity }> = [
@@ -154,14 +155,25 @@ export default function App() {
   }, [graph, aiOn, ai.available, send, aiRefused]);
 
   // Autonomous loop: any agent can request a cycle; the Coordinator runs it.
+  // Scheduled as a task rather than called inline, so the reducer update is not a
+  // cascading render inside this effect; cleanup drops a superseded request.
   useEffect(() => {
-    if (started && state.cycleRequested) void runCycle(state.cycleRequested);
+    if (!started || !state.cycleRequested) return;
+    const trigger = state.cycleRequested;
+    const id = window.setTimeout(() => void runCycle(trigger), 0);
+    return () => window.clearTimeout(id);
   }, [started, state.cycleRequested, runCycle]);
 
   // Refresh only after the reducer's committed cycle is visible to stateRef.
   useEffect(() => {
-    if (started && state.cycle > 0) void refreshBrief(aiOn && ai.available);
+    if (!started || state.cycle <= 0) return;
+    const useAi = aiOn && ai.available;
+    const id = window.setTimeout(() => void refreshBrief(useAi), 0);
+    return () => window.clearTimeout(id);
   }, [started, state.cycle, aiOn, ai.available, refreshBrief]);
+
+  // Citizen intake, tracking status and driver SMS jobs, shared with the other views.
+  const bridge = useBridge({ state, graph, started, send });
 
   // Rain field animation through the 48-hour forecast.
   useEffect(() => {
@@ -264,6 +276,8 @@ export default function App() {
           </a>
         ))}
         <span className="spacer" />
+        <a href="#/request" target="_blank" rel="noopener" title="Public relief request page (opens in a new tab and feeds this console)"><LifeBuoy size={19} aria-hidden />Citizen</a>
+        <a href="#/driver" target="_blank" rel="noopener" title="Driver SMS decoder (opens in a new tab)"><MessageSquareText size={19} aria-hidden />Driver</a>
       </nav>
 
       <main id="main" tabIndex={-1}>
@@ -349,7 +363,7 @@ export default function App() {
         )}
         {view === 'requests' && <RequestsView s={state} />}
         {view === 'supply' && <SupplyView s={state} />}
-        {view === 'fleet' && <FleetView s={state} />}
+        {view === 'fleet' && <FleetView s={state} jobs={bridge.jobs} replies={bridge.replies} />}
         {view === 'activity' && <ActivityView s={state} />}
 
         <p className="footer-note">

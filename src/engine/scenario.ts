@@ -101,7 +101,7 @@ export function createScenario(seed: TheatreSeed = BENGALURU_SEED): OperationSta
     requests, depots, vehicles,
     reservations: [], deliveries: [], closures: [], revisions: [],
     zones: zonesFor(rain, theatre.lakes), weather: weatherFor(rain),
-    applied: [], cycleRequested: null,
+    applied: [], cycleRequested: null, intakeRejected: {},
     disruptions: { bridge: false, shortage: false, surge: false, sos: false, unsafe: false },
     events: [
       { id: 'EV-0', t: 0, agent: 'Coordinator', kind: 'alert', severity: 'info', title: 'Operation initialised', detail: `Simulated ${theatre.name} flood response · ${requests.length} shelter requests · ${depots.length} depots · ${vehicles.length} vehicles${theatre.source === 'live-osm' ? ' · roads, shelters and water bodies loaded live from OpenStreetMap' : ''}.` },

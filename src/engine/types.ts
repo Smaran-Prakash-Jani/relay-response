@@ -162,6 +162,18 @@ export interface AiState {
 
 export interface Lake { name: string; center: Coordinate; radiusKm: number; floodsAt: number }
 
+/** A relief request submitted by a citizen through the public intake page or SMS. */
+export interface CitizenIntake {
+  /** Private tracking code, e.g. RLY-7KQ2-M4XD. One engine request is created per item. */
+  tracking: string;
+  place: string;
+  coordinate: Coordinate;
+  items: Array<{ item: Item; quantity: number }>;
+  people: number;
+  priority: Priority;
+  note: string;
+}
+
 export interface RequestSeed {
   shelter: string; area: string; coordinate: Coordinate; item: Item; quantity: number; people: number; priority: Priority; note: string;
 }
@@ -196,6 +208,8 @@ export interface OperationState {
   /** Command ids already applied, so repeated clicks or retries cannot double-apply. */
   applied: string[];
   cycleRequested: string | null;
+  /** Citizen tracking codes the Demand agent refused, with the reason shown to the citizen. */
+  intakeRejected: Record<string, string>;
   disruptions: { bridge: boolean; shortage: boolean; surge: boolean; sos: boolean; unsafe: boolean };
   seq: number;
 }

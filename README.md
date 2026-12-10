@@ -62,6 +62,22 @@ Each agent is its own module in `src/engine/agents/`; `src/engine/engine.ts` is 
 | Emergency response beyond weather | **All-hazards.** The *Unsafe area* disruption simulates hostilities across a busy corridor: relief convoys are barred from the core, nearby roads are driven with caution, active vehicles re-plan around it, and shelters inside are held for a negotiated humanitarian corridor instead of sending a vehicle into danger. |
 | Collaborative network of specialised AI agents | Each agent writes proposals, checks and decisions to an auditable activity log. The Coordinator can ask a language model (Google Gemini, Vercel AI Gateway or local Ollama) to rank open needs and write the situation brief; the engine validates both before using them. |
 
+## Citizen, tracking and driver views
+
+RELAY now covers the whole chain, from the person who needs help to the driver who brings it. Open them from the console rail (**Citizen**, **Driver**) or directly:
+
+| View | URL | What it does |
+|---|---|---|
+| **Request help** | `#/request` | A public, phone-first form with no account and no phone number. The person describes the situation in English, Tamil, Hindi, Kannada or Tanglish, typed or spoken (Web Speech). An **on-device triage** (`src/intake/triage.ts`, no network, no model) picks out supplies, number of people and life-risk signals (trapped, water rising, insulin, newborn…) and shows *what it understood and which words triggered it*, so the person can correct it before sending. Location comes from area chips, GPS or a pin on an interactive map limited to the operation area. |
+| **Track** | `#/track/RLY-XXXX-XXXX` | A private tracking page that updates live: received → checked and ranked → assigned → on the way (vehicle and ETA) → delivered, per item, or the exact reason a request was refused or could not be supplied. Codes avoid look-alike characters so they survive being read over a phone. The same request is offered as **one checksummed SMS** for people without data. |
+| **Driver SMS** | `#/driver` | Every moving vehicle's job is encoded as **one 160-character ASCII SMS** with a **CRC-16/CCITT checksum** (`src/sms/codec.ts`): delivery, cargo, destination pin, ETA and the safe road sequence (roads are dropped from the end to fit, never truncated mid-field). The driver page decodes it offline, refuses damaged messages (*Simulate damage* shows this), and composes checksummed replies. A **Road blocked** reply closes the road at the vehicle's position and the agents re-plan every affected trip. |
+
+**Citizen requests go through the same gate as everything else.** The engine's `intake` command (`intakeRequest()` in the Demand agent) treats the request as untrusted input: valid tracking code, location inside the operation area, a drivable road within 1.5 km, whole-number quantities within limits, known priority. Accepted needs are triaged with every other request (critical always first); refusals are recorded with a reason the citizen sees. The same tracking code is never registered twice.
+
+**How the views talk.** In this demo the three views share a local bridge (`src/intake/bridge.ts`: `BroadcastChannel` plus `localStorage`) so they work across tabs on one device with no server. In a deployment, this is where an SMS gateway or a sync API plugs in; the message formats are already SMS-ready.
+
+**Try it:** open the console and press *Start operation*, open **Citizen** in another tab, press *Try: Tanglish*, pick an area and send. Watch the request appear in the console's activity log and get dispatched, then open **Driver** to see that vehicle's SMS.
+
 ## 90-second demo
 
 Press **Autopilot** to play the whole story hands-free with captions (about 90 seconds). Only the disasters are scripted: every allocation, route and re-plan is made live by the agents, and the **autonomy ledger** above the KPIs counts it from the audit log (cycles, agent decisions, dispatches, safety checks passed and caught, unsafe paths rejected, AI rankings corrected by code). To drive it yourself:

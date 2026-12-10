@@ -1,6 +1,6 @@
 import {
   Activity, ArrowRight, BrainCircuit, CircleCheck, CircleX, CloudRain, Network, Package, Route as RouteIcon,
-  ShieldCheck, Sparkles, Truck, Users, Warehouse,
+  ShieldCheck, Sparkles, Truck, Users, Warehouse, Copy, MessageSquareText,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { useMemo, useState } from 'react';
@@ -350,14 +350,25 @@ export function SupplyView({ s }: { s: OperationState }) {
   );
 }
 
-export function FleetView({ s }: { s: OperationState }) {
+const REPLY_LABEL = { ACK: 'Acknowledged', DLV: 'Reports delivered', BLK: 'Road blocked', HELP: 'Needs help' } as const;
+
+function CopySms({ sms }: { sms: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button className="btn sms-copy" title={sms} onClick={() => { void navigator.clipboard?.writeText(sms).then(() => { setDone(true); window.setTimeout(() => setDone(false), 1400); }); }}>
+      <Copy size={13} />{done ? 'Copied' : `SMS · ${sms.length}/160`}
+    </button>
+  );
+}
+
+export function FleetView({ s, jobs = {}, replies = {} }: { s: OperationState; jobs?: Record<string, string>; replies?: Record<string, { code: keyof typeof REPLY_LABEL; road?: string }> }) {
   return (
     <div className="grid">
       <SpotlightCard className="span-12" label="Fleet">
-        <div className="card-head"><h2 className="card-title"><Truck size={16} />Fleet</h2><span className="card-meta">simulated GPS positions on OSM roads</span></div>
+        <div className="card-head"><h2 className="card-title"><Truck size={16} />Fleet</h2><span className="card-meta">simulated GPS positions on OSM roads · each moving vehicle gets its job as one checksummed SMS (<a href="#/driver" target="_blank" rel="noopener">driver view</a>)</span></div>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Vehicle</th><th>Type</th><th>Home depot</th><th>Status</th><th>Assignment</th><th>Progress</th><th className="num">Remaining</th><th className="num">Position</th></tr></thead>
+            <thead><tr><th>Vehicle</th><th>Type</th><th>Home depot</th><th>Status</th><th>Assignment</th><th>Progress</th><th className="num">Remaining</th><th className="num">Position</th><th><MessageSquareText size={13} aria-hidden /> Driver link</th></tr></thead>
             <tbody>
               {s.vehicles.map(v => {
                 const d = s.deliveries.find(x => x.id === v.deliveryId);
@@ -372,6 +383,10 @@ export function FleetView({ s }: { s: OperationState }) {
                     <td><div className="progress"><span style={{ width: `${(v.route ? v.progress : 0) * 100}%` }} /></div></td>
                     <td className="num mono">{v.route && v.status !== 'available' ? `${Math.round(v.route.minutes * (1 - v.progress))} min` : '—'}</td>
                     <td className="num mono">{v.coordinate[1].toFixed(4)}, {v.coordinate[0].toFixed(4)}</td>
+                    <td>
+                      {d && jobs[d.id] ? <CopySms sms={jobs[d.id]} /> : <span className="req-sub">—</span>}
+                      {d && replies[d.id] && <div className={`req-sub reply-${replies[d.id].code}`}>{REPLY_LABEL[replies[d.id].code]}{replies[d.id].road ? ` · ${replies[d.id].road}` : ''}</div>}
+                    </td>
                   </tr>
                 );
               })}

@@ -8,17 +8,17 @@
 //   agents/dispatch.ts     vehicle assignment, fleet movement, the commitDelivery() gate
 //   agents/coordinator.ts  the coordination cycle, the AI ranking guardrail, unsafe areas
 import { coordinate, unsafeArea, type AiPlan } from './agents/coordinator';
-import { sosRequest } from './agents/demand';
+import { intakeRequest, sosRequest } from './agents/demand';
 import { tick } from './agents/dispatch';
 import { bridgeClosure, closeRoadAt, reopen, validateTrips } from './agents/routing';
 import { depotShortage, validateReservations } from './agents/supply';
 import { rainSurge } from './agents/weather';
 import type { Ctx } from './core';
-import type { Coordinate, OperationState } from './types';
+import type { CitizenIntake, Coordinate, OperationState } from './types';
 
 export type { AiPlan } from './agents/coordinator';
 export type { Ctx } from './core';
-export { priorityScore } from './agents/demand';
+export { intakeRequestId, priorityScore, TRACKING_RE } from './agents/demand';
 export { blockedRoads } from './agents/routing';
 export { hazardFor } from './agents/weather';
 export { fmtQty } from './core';
@@ -33,6 +33,7 @@ export type Command =
   | { type: 'tick'; minutes: number }
   | { type: 'closeRoadAt'; id: string; coordinate: Coordinate }
   | { type: 'reopen'; id: string; closureId: string }
+  | { type: 'intake'; id: string; intake: CitizenIntake }
   | { type: Disruption; id: string };
 
 /** Apply one command. Commands with an id are idempotent: a repeated id returns the state unchanged. */
@@ -52,6 +53,7 @@ export function apply(state: OperationState, cmd: Command, ctx: Ctx): OperationS
     case 'rainSurge': rainSurge(s, ctx); break;
     case 'sosRequest': sosRequest(s); break;
     case 'unsafeArea': unsafeArea(s, ctx); break;
+    case 'intake': intakeRequest(s, ctx, cmd.intake); break;
   }
   // Safety and stock invariants must hold before another simulation tick, even
   // when the UI is awaiting an advisory model response.
