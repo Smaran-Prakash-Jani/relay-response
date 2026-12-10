@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { handleAi } from './server/ai';
+import { handleAi } from './server/ai.js';
 
 // Serves POST /api/ai during `vite dev` / `vite preview`, backed by local Ollama.
 function relayAi(): Plugin {
@@ -29,5 +29,20 @@ export default defineConfig({
   plugins: [react(), relayAi()],
   server: { port: 5173, host: '127.0.0.1' },
   preview: { port: 4173, host: '127.0.0.1' },
-  build: { chunkSizeWarningLimit: 1500 },
+  build: {
+    // MapLibre alone is ~1.1 MB minified and cannot be split further; everything else stays small.
+    chunkSizeWarningLimit: 1200,
+    // Split the large, rarely-changing libraries into their own long-cached chunks.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'maplibre', test: /node_modules[\\/]maplibre-gl/ },
+            { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'ui', test: /node_modules[\\/](motion|framer-motion|motion-dom|motion-utils|lucide-react)[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
 });

@@ -364,3 +364,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 @keyframes pilot-in { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
 @media (max-width: 640px) { .pilot { grid-template-columns: 1fr auto; } .pilot-step, .pilot-dots { display: none; } }
 @media (prefers-reduced-motion: reduce) { .pilot { animation: none; } }
+
+/* Keyboard users can jump past the navigation rail */
+.skip-link { position: absolute; z-index: 100; left: 12px; top: -48px; padding: 8px 14px; border-radius: 8px; background: var(--teal); color: #121619; font-weight: 600; text-decoration: none; transition: top 0.15s ease; }
+.skip-link:focus { top: 12px; }
+main:focus { outline: none; }

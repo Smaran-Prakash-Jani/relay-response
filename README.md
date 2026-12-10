@@ -1,12 +1,52 @@
-# RELAY: autonomous flood-relief logistics swarm
+# RELAY: autonomous emergency-relief logistics swarm
 
 **PromptWars × NIAT-SVYASA. Challenge: Autonomous Emergency Response & Supply Chain Logistics Swarm.**
+
+**Live:** https://relay-response-gamma.vercel.app · press **Autopilot** for the 90-second story.
 
 RELAY opens on a live **India flood watch**: a 48-hour rain field from Open-Meteo over the whole country, ranked flood hotspots by IMD category and the states they affect, plus what-if scenarios (×3 stress test, simulated Bay of Bengal cyclone). Pick any hotspot and **deploy the swarm there**: RELAY decodes that city's OpenStreetMap roads, schools, halls, hospitals, lakes and rivers from vector tiles in the browser and builds a full operation in seconds. Bengaluru East ships as a bundled, offline-safe demo theatre.
 
 In every theatre, six specialised agents watch the weather, triage shelter requests, source stock and plan safe road routes. They dispatch vehicles and re-plan on their own when a bridge closes, a depot floods or an SOS arrives. A language model is part of the loop, but it can only propose: every stock, capacity and road-safety rule is enforced by code before anything changes.
 
 ![RELAY overview](docs/screenshot.jpg)
+
+## Chosen vertical
+
+**Autonomous Emergency Response & Supply Chain Logistics Swarm.**
+
+The persona is the **relief logistics coordinator** in a district emergency operations centre during a flood, a cyclone or a conflict. They must get drinking water, food kits, medical kits and blankets from a few depots to many shelters with a small fleet, while roads close, lakes overflow, stock is lost and new SOS calls arrive. RELAY is their autonomous assistant: it monitors conditions, decides and dispatches on its own, explains every decision with evidence, and escalates only what genuinely needs a human (a boat or air drop, a humanitarian corridor, external resupply).
+
+## Approach and logic
+
+The agents are **deterministic and auditable**; the language model is **advisory**. Each agent owns one decision and writes its proposal, checks and outcome to the activity log.
+
+| Agent | Decides | Logic |
+|---|---|---|
+| **Weather** | Where it is unsafe to drive | Rainfall (mm/h) widens a risk zone around each real lake and river: radius × (1 + rain / 55). Above a water body's threshold its core floods. Risk roads cost 1.8× travel time; flooded roads are impassable. |
+| **Demand** | Which need goes first | Priority score = band weight (critical 3, high 2, normal 1) × 100 + people / 10 + item urgency (medical 15, water 12, food 8, blankets 4) + 0.2 per minute waiting. The optional AI ranking may reorder within a band, never across bands. |
+| **Supply** | Which depot sources it | Available = on-hand − reserved. The depot with the lowest *route time + wait for a vehicle* wins; large needs split across depots; token remnants are skipped. A lost-stock event cuts reservations back to what exists and re-sources the rest. |
+| **Routing** | Which roads the truck takes | A\* on the OpenStreetMap road graph. Cost = length ÷ road-class speed (40 km/h motorway down to 10 km/h living streets, flood-season urban speeds) × hazard. Closed roads and flooded or unsafe cores are excluded; a vehicle already inside one may only drive out. The rejected shortest path is recorded with the reason. |
+| **Dispatch** | Which vehicle goes | The smallest idle vehicle at that depot that can carry the load (trucks 1,800 kg, vans 750 kg). Every dispatch passes `commitDelivery()`: stock net of reservations, capacity, vehicle idle at the depot, no closure, no flooded edge, no over-commitment. |
+| **Coordinator** | When to re-plan | Event-driven: any agent can request a cycle (vehicle back at depot, closure, rain surge, stock loss, SOS, unsafe area). A cycle re-validates active trips, then reservations, dispatches queued work, triages and allocates. |
+
+**Decisions follow the user's context.** Everything is recomputed from the current state: the theatre the coordinator chose, the rain scenario, stock on hand, where each vehicle is, active closures and the disruptions they injected. The same command id is never applied twice, so retries are safe.
+
+## How the solution works
+
+1. **Monitor.** The India flood watch fetches a 48-hour Open-Meteo forecast for 230+ points, animates the rain field and ranks cities by IMD 24-hour category. *Forecast*, *×3 stress test* and *cyclone simulation* are switchable what-ifs.
+2. **Deploy.** Picking a hotspot loads that city's OpenStreetMap roads, schools, halls, hospitals, lakes and rivers from vector tiles in the browser, builds a strongly connected road graph, and generates depots, shelter needs and flood zones from real places. Bengaluru East ships as a bundled offline theatre.
+3. **Plan.** *Start operation* runs the first cycle: Demand ranks needs (optionally with the AI), Supply picks depots, Routing plans safe roads, Dispatch commits deliveries through the constraint gate.
+4. **Re-plan.** Vehicles move in simulated time. Bridge closures, rain surges, stock loss, SOS calls, unsafe areas and roads closed on the map each trigger a cycle; affected vehicles are re-routed from where they are, with before/after evidence, or held and escalated when no safe road exists.
+5. **Explain.** The route revision card, the coordinator brief (AI-written only if every number it cites exists in the engine data), the autonomy ledger and the filterable activity log show why each decision was made.
+
+## Assumptions
+
+- **Simulation, clearly labelled.** Shelters, needs, stock, fleet, incidents and the cyclone and unsafe-area events are scenario data. In deployed cities they are generated deterministically from the place name, so the same city always produces the same scenario. Road networks, place names, water bodies and the rain forecast are real.
+- **Flood model.** Rainfall-to-flood mapping is a transparent heuristic around mapped water bodies, not a hydrological model; it ignores terrain elevation and drainage.
+- **Fleet.** Eight vehicles over three depots; items weigh 1 kg per litre of water, 2 kg per food kit, 1.2 kg per medical kit, 1.5 kg per blanket.
+- **Roads.** Speeds depend only on road class. Turn restrictions, vehicle height or weight limits and live passability are not modelled.
+- **Conflict.** Unsafe areas are generic and simulated; no real conflict or place is depicted. Convoys never enter them; shelters inside wait for a negotiated corridor.
+- **AI.** A model is optional. Without one (or if the hosted model refuses), the deterministic agents run everything and the header says *AI offline · rules only*.
 
 ## What it does
 
@@ -50,6 +90,16 @@ scripts/build_data.py   compacts the OSM extract into public/data/graph.bin (~4 
 ```
 
 **Safety by construction.** `commitDelivery()` is the only path that creates a delivery. It checks on-hand stock net of reservations, vehicle capacity, that the vehicle is idle at the depot, that the route avoids closures and flooded edges, and that the request is not over-committed. A failed check is logged and nothing is committed. AI output passes a separate gate: unknown ids are dropped, missing needs are appended, and critical needs can never be ranked below lower priority bands. Every command carries an id, so a repeated click or retry is a no-op.
+
+## Quality, security, efficiency, accessibility
+
+**Code quality.** Strict TypeScript (`strict`, `noUnusedLocals`) across app, server and tests. The engine is a pure command reducer with no I/O (`apply(state, command, ctx)`), so every agent decision is reproducible and testable. One function, `commitDelivery()`, is the only way a delivery is created. Modules are split by responsibility (graph, scenario, engine, weather, theatre builder, AI bridge, server, UI). CI runs typecheck, tests and build on every push.
+
+**Security.** Content-Security-Policy limited to this origin, the OpenFreeMap tile host and the Open-Meteo API, plus HSTS, `nosniff`, `X-Frame-Options: DENY`, a referrer policy and a permissions policy (`vercel.json`, `server/serve.ts`). `/api/ai` accepts only POST, caps the body at 30 KB and the snapshot at 24 KB, validates the task, and never exposes model keys to the browser (server-side key or Vercel OIDC). Model output is untrusted: request ids must match `REQ-<digits>` and exist, rankings cannot demote critical needs, and briefs citing numbers absent from the engine data are rejected. The container server blocks path traversal and fails closed on errors. `npm audit` reports 0 vulnerabilities in production dependencies.
+
+**Efficiency.** The 53,531-node road graph ships as a 3.9 MB typed-array binary (CSR adjacency) instead of GeoJSON. Snapping uses a spatial grid index; A\* uses a binary heap with an expansion cap; per-edge flood hazard is cached per zone set. The forecast request is de-duplicated, cached for 45 minutes and backed by a bundled snapshot. The city builder and vector-tile decoders load only when a city is deployed, and MapLibre, React and UI libraries are split into separate chunks served with immutable caching.
+
+**Accessibility.** Skip link, landmarks (`nav`, `main`, `header`, `aside`), labelled controls and toggle states (`aria-pressed`), live regions for autopilot captions and loading progress, visible keyboard focus, Escape to cancel the road tool, `prefers-reduced-motion` support, contrast-checked colours, and text alternatives to the map in the Requests, Supply, Fleet and Activity views.
 
 ## Run it
 

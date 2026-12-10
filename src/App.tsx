@@ -275,6 +275,7 @@ export default function App() {
 
   return (
     <div className="shell">
+      <a className="skip-link" href="#main">Skip to main content</a>
       <nav className="rail" aria-label="Sections">
         <div className="brand" aria-hidden>
           <svg width="34" height="34" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#21272A" /><path d="M7 23 L13 9 L19 19 L25 11" fill="none" stroke="#3DDBD9" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /><circle cx="25" cy="11" r="3" fill="#F4B860" /></svg>
@@ -287,7 +288,7 @@ export default function App() {
         <span className="spacer" />
       </nav>
 
-      <main>
+      <main id="main" tabIndex={-1}>
         <header className="header">
           <div>
             <div className={`eyebrow ${started && playing ? '' : 'paused'}`}>
