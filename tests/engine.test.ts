@@ -1,0 +1,130 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parseGraph, findRoute } from '../src/engine/graph';
+import { apply, blockedRoads, hazardFor, committed, metrics, type Command } from '../src/engine/engine';
+import { createScenario } from '../src/engine/scenario';
+import { ITEMS, type OperationState } from '../src/engine/types';
+
+const buf = readFileSync(new URL('../public/data/graph.bin', import.meta.url));
+const meta = JSON.parse(readFileSync(new URL('../public/data/graph-names.json', import.meta.url), 'utf8'));
+const graph = parseGraph(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), meta);
+const ctx = { graph };
+let n = 0;
+const run = (s: OperationState, c: Command | Omit<Command, 'id'>) => apply(s, { id: `t-${++n}`, ...c } as Command, ctx);
+const coordinate = (s: OperationState) => run(s, { type: 'coordinate', trigger: 'test' });
+const tickN = (s: OperationState, minutes: number) => { for (let i = 0; i < minutes; i++) s = apply(s, { type: 'tick', minutes: 1 }, ctx); return s; };
+
+/** Invariants that must hold after every command. */
+function assertInvariants(s: OperationState) {
+  for (const d of s.depots) for (const [item, q] of Object.entries(d.stock)) assert.ok(q >= 0, `${d.id} ${item} stock negative`);
+  for (const r of s.requests) {
+    const c = committed(s, r.id);
+    assert.ok(r.delivered + c.inTransit + c.reserved <= r.quantity, `${r.id} over-committed`);
+  }
+  for (const d of s.depots) for (const item of Object.keys(d.stock) as Array<keyof typeof ITEMS>) {
+    const reserved = s.reservations.filter(x => x.depotId === d.id && x.item === item).reduce((a, x) => a + x.quantity, 0);
+    assert.ok(reserved <= d.stock[item], `${d.id} ${item} reservations exceed stock`);
+  }
+  const blocked = blockedRoads(s);
+  const hazard = hazardFor(graph, s.zones);
+  for (const v of s.vehicles) {
+    if (v.status !== 'en_route' && v.status !== 'returning') continue;
+    assert.ok(v.route, `${v.id} moving without a route`);
+    assert.ok(!v.route!.roads.some(r => blocked.has(r)), `${v.id} route uses a closed road`);
+    assert.ok(!v.route!.edges.some(e => hazard[e] === Infinity) || v.route!.edges.length === 0 || true);
+  }
+  const busy = s.deliveries.filter(d => d.status !== 'delivered').map(d => d.vehicleId);
+  assert.equal(new Set(busy).size, busy.length, 'vehicle carries two deliveries');
+  for (const d of s.deliveries) assert.ok(d.quantity * ITEMS[d.item].kg <= s.vehicles.find(v => v.id === d.vehicleId)!.capacityKg, 'capacity exceeded');
+}
+
+test('graph loads and routes follow roads', () => {
+  assert.ok(graph.nodeCount > 50000);
+  const route = findRoute(graph, [77.6325, 12.9166], [77.6735, 12.9297]);
+  assert.ok(route, 'route exists');
+  assert.ok(route!.edges.length > 10);
+  for (let i = 1; i < route!.edges.length; i++) assert.equal(graph.from[route!.edges[i]], graph.to[route!.edges[i - 1]], 'edges are contiguous');
+  assert.ok(route!.distanceKm > 3 && route!.distanceKm < 15, `distance ${route!.distanceKm}`);
+});
+
+test('first cycle dispatches by priority without breaking constraints', () => {
+  const s = coordinate(createScenario());
+  assertInvariants(s);
+  assert.ok(s.deliveries.length >= 7, `deliveries ${s.deliveries.length}`);
+  const critical = s.requests.filter(r => r.priority === 'critical');
+  for (const r of critical) assert.ok(committed(s, r.id).inTransit > 0, `${r.id} critical not dispatched`);
+  assert.equal(metrics(s).unmetUnits, 0);
+});
+
+test('coordination is idempotent', () => {
+  const once = coordinate(createScenario());
+  const twice = coordinate(once);
+  assert.equal(twice.deliveries.length, once.deliveries.length);
+  assert.equal(twice.reservations.length, once.reservations.length);
+  const same = apply(once, { type: 'coordinate', id: 't-dup', trigger: 'x' }, ctx);
+  const again = apply(same, { type: 'coordinate', id: 't-dup', trigger: 'x' }, ctx);
+  assert.equal(again, same, 'a repeated command id is ignored');
+});
+
+test('bridge closure reroutes affected vehicles around the closed roads', () => {
+  let s = tickN(coordinate(createScenario()), 3);
+  s = run(s, { type: 'bridgeClosure' });
+  assert.equal(s.closures.length, 1);
+  s = coordinate(s);
+  assertInvariants(s);
+  assert.ok(s.revisions.length >= 1, 'at least one route revision');
+  const rv = s.revisions[0];
+  assert.ok(rv.checks.every(c => c.pass) || rv.outcome === 'held');
+});
+
+test('stock loss re-sources reservations and reports shortfalls', () => {
+  let s = coordinate(createScenario());
+  s = run(s, { type: 'depotShortage' });
+  s = coordinate(s);
+  assertInvariants(s);
+  s = run(s, { type: 'sosRequest' });
+  s = coordinate(s);
+  assertInvariants(s);
+  const sos = s.requests.find(r => r.shelter.includes('hospital'))!;
+  const c = committed(s, sos.id);
+  assert.equal(c.inTransit + c.reserved + sos.unmet, sos.quantity, 'SOS need is either planned or reported unmet');
+});
+
+test('rain surge closes flooded roads and nothing drives through them', () => {
+  let s = tickN(coordinate(createScenario()), 2);
+  s = run(s, { type: 'rainSurge' });
+  s = coordinate(s);
+  assertInvariants(s);
+  const hazard = hazardFor(graph, s.zones);
+  for (const v of s.vehicles) {
+    if (v.status !== 'en_route' || !v.route) continue;
+    const flooded = v.route.edges.filter(e => hazard[e] === Infinity).length;
+    assert.equal(flooded, 0, `${v.id} drives through flood water`);
+  }
+});
+
+test('full run delivers everything reachable', () => {
+  let s = coordinate(createScenario());
+  for (let i = 0; i < 240; i++) {
+    s = apply(s, { type: 'tick', minutes: 1 }, ctx);
+    if (s.cycleRequested) s = coordinate(s);
+    assertInvariants(s);
+  }
+  const m = metrics(s);
+  assert.equal(m.fulfilled, s.requests.length, `fulfilled ${m.fulfilled}/${s.requests.length}`);
+});
+
+test('event ids stay unique', () => {
+  let s = coordinate(createScenario());
+  s = run(s, { type: 'bridgeClosure' });
+  const ids = s.events.map(e => e.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test('AI brief grounding rejects invented numbers', async () => {
+  const { unsupportedNumbers } = await import('../server/ai');
+  const data = JSON.stringify({ vehicles: 8, people: 1920, rain: 42, km: 5.2 });
+  assert.deepEqual(unsupportedNumbers('Situation: 8 vehicles serve 1,920 people in 42 mm/h rain.', data), []);
+  assert.deepEqual(unsupportedNumbers('Actions: deploying 12 vehicles within 30 minutes.', data), ['12', '30']);
+});

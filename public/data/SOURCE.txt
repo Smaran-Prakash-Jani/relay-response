@@ -1,0 +1,20 @@
+OpenStreetMap geometry for RELAY
+Retrieved 2026-12-10T06:39:04.129408+00:00
+Extent 77.60,12.885,77.77,13.015 (west,south,east,north).
+Source query is query.overpass. Source URL follows.
+https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D%5Btimeout%3A120%5D%3B%28way%5Bhighway~%22%5E%28motorway%7Cmotorway_link%7Ctrunk%7Ctrunk_link%7Cprimary%7Cprimary_link%7Csecondary%7Csecondary_link%7Ctertiary%7Ctertiary_link%7Cresidential%7Cunclassified%7Cservice%7Cliving_street%29%24%22%5D%2812.885%2C77.60%2C13.015%2C77.77%29%3Bway%5Bnatural%3Dwater%5D%2812.885%2C77.60%2C13.015%2C77.77%29%3Brelation%5Bnatural%3Dwater%5D%2812.885%2C77.60%2C13.015%2C77.77%29%3B%29%3Bout+body%3B%3E%3Bout+skel+qt%3B
+
+Attribution: © OpenStreetMap contributors.
+License: Open Database License 1.0, https://www.openstreetmap.org/copyright
+
+Graph nodes are road endpoints and shared road nodes. Every edge is directed.
+Two-way roads have separate forward/reverse edges sharing roadId.
+Close both directions by roadId when simulating a full road closure.
+Road shapes are simplified with 0.00002-degree tolerance (about 2 m), preserving edge endpoints. distanceKm is computed from the original OSM haversine segment lengths.
+Explicit oneway tags, motorway defaults, and roundabout defaults are respected.
+Access no/private/agricultural/forestry is excluded, using motorcar then motor_vehicle then vehicle then access specificity.
+Access destination roads remain available for local delivery.
+Limitations: turn restrictions, time-dependent restrictions, vehicle height/weight limits, road-surface suitability and current flood passability are not modeled.
+Conditional one-way restrictions are not modeled. OSM coverage is incomplete and may be stale.
+No current emergency, traffic, flooding, or safety status is asserted by these assets.
+These are source geometry for a labeled simulation. Routing needs a production routing provider and verified restrictions for operational use.

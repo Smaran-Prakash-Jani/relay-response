@@ -1,0 +1,228 @@
+import {
+  Activity, Bot, CloudRainWind, Construction, LayoutDashboard, ListChecks, PackageX, Pause, Play, RotateCcw,
+  Siren, Truck, Warehouse, Zap,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { aiBrief, aiPlan, aiStatus, ruleBrief, type AiStatus } from './ai/client';
+import { MapView } from './components/MapView';
+import {
+  ActivityView, AgentStrip, BriefCard, DeliveriesTable, FleetView, Kpis, PriorityRequests, RequestsView,
+  RevisionCard, SupplyView, Timeline, clock,
+} from './components/panels';
+import { apply, needOf, type Command } from './engine/engine';
+import { parseGraph, type Graph } from './engine/graph';
+import { createScenario } from './engine/scenario';
+import type { Coordinate, OperationState } from './engine/types';
+import { SpotlightCard, SplitText } from './ui/bits';
+
+type View = 'overview' | 'requests' | 'supply' | 'fleet' | 'activity';
+const VIEWS: Array<{ id: View; label: string; icon: typeof Activity }> = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'requests', label: 'Requests', icon: ListChecks },
+  { id: 'supply', label: 'Supply', icon: Warehouse },
+  { id: 'fleet', label: 'Fleet', icon: Truck },
+  { id: 'activity', label: 'Activity', icon: Activity },
+];
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
+
+interface LiveWeather { temp: number; rain: number; wind: number }
+
+export default function App() {
+  const [graph, setGraph] = useState<Graph | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [state, setState] = useState<OperationState>(createScenario);
+  const [started, setStarted] = useState(false);
+  const [playing, setPlaying] = useState(true);
+  const [speed, setSpeed] = useState(2);
+  const [view, setView] = useState<View>(() => (VIEWS.some(v => v.id === location.hash.slice(1)) ? location.hash.slice(1) as View : 'overview'));
+  const [ai, setAi] = useState<AiStatus>({ available: false, kind: 'none', model: null });
+  const [aiOn, setAiOn] = useState(true);
+  const [thinking, setThinking] = useState(false);
+  const [brief, setBrief] = useState<{ text: string; source: string } | null>(null);
+  const [briefBusy, setBriefBusy] = useState(false);
+  const [live, setLive] = useState<LiveWeather | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const inflight = useRef(false);
+  const epoch = useRef(0);
+
+  // Load the OSM road graph (binary) once.
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      fetch('/data/graph.bin').then(r => { if (!r.ok) throw new Error(`graph.bin HTTP ${r.status}`); return r.arrayBuffer(); }),
+      fetch('/data/graph-names.json').then(r => { if (!r.ok) throw new Error(`graph-names HTTP ${r.status}`); return r.json(); }),
+    ]).then(([buf, meta]) => { if (!cancelled) setGraph(parseGraph(buf, meta)); })
+      .catch(e => { if (!cancelled) setLoadError(String(e.message ?? e)); });
+    aiStatus().then(setAi);
+    // Live conditions for context only; the scenario keeps its own simulated rainfall.
+    fetch('https://api.open-meteo.com/v1/forecast?latitude=12.95&longitude=77.69&current=temperature_2m,precipitation,wind_speed_10m&timezone=Asia%2FKolkata', { signal: AbortSignal.timeout(6000) })
+      .then(r => r.json())
+      .then(j => { if (!cancelled && j?.current) setLive({ temp: j.current.temperature_2m, rain: j.current.precipitation, wind: j.current.wind_speed_10m }); })
+      .catch(() => { /* optional */ });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => { const h = location.hash.slice(1); if (VIEWS.some(v => v.id === h)) setView(h as View); };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const send = useCallback((cmd: Command) => {
+    if (!graph) return;
+    setState(s => apply(s, cmd, { graph }));
+  }, [graph]);
+
+  const refreshBrief = useCallback(async (useAi: boolean) => {
+    const s = stateRef.current;
+    if (!useAi) { setBrief({ text: ruleBrief(s), source: `Deterministic summary · ${clock(s.clock)}` }); return; }
+    setBriefBusy(true);
+    const myEpoch = epoch.current;
+    try {
+      const out = await aiBrief(s);
+      if (epoch.current === myEpoch) setBrief({ text: out.brief, source: `AI · ${out.model} · ${clock(s.clock)} · facts from engine state` });
+    } catch (e) {
+      if (epoch.current === myEpoch) setBrief({ text: ruleBrief(stateRef.current), source: e instanceof Error && e.message.startsWith('brief rejected') ? `Deterministic summary · AI draft failed the grounding check (${e.message.replace('brief rejected: ', '')})` : `Deterministic summary (AI unavailable: ${e instanceof Error ? e.message : 'error'})` });
+    } finally { setBriefBusy(false); }
+  }, []);
+
+  const runCycle = useCallback(async (trigger: string) => {
+    if (!graph || inflight.current) return;
+    inflight.current = true;
+    const myEpoch = epoch.current;
+    const s = stateRef.current;
+    const useAi = aiOn && ai.available && s.requests.some(r => needOf(s, r) > 0);
+    let plan: Awaited<ReturnType<typeof aiPlan>> | undefined;
+    if (useAi) {
+      setThinking(true);
+      plan = await aiPlan(s);
+      setThinking(false);
+    }
+    if (epoch.current === myEpoch) send({ type: 'coordinate', id: uid(), trigger, ai: plan });
+    inflight.current = false;
+    if (epoch.current === myEpoch) void refreshBrief(aiOn && ai.available);
+  }, [graph, aiOn, ai.available, send, refreshBrief]);
+
+  // Autonomous loop: any agent can request a cycle; the Coordinator runs it.
+  useEffect(() => {
+    if (started && state.cycleRequested && !inflight.current) void runCycle(state.cycleRequested);
+  }, [started, state.cycleRequested, runCycle]);
+
+  // Simulation clock.
+  useEffect(() => {
+    if (!graph || !started || !playing) return;
+    const id = window.setInterval(() => send({ type: 'tick', minutes: speed * 0.125 }), 250);
+    return () => window.clearInterval(id);
+  }, [graph, started, playing, speed, send]);
+
+  const start = () => {
+    if (!graph) return;
+    if (!started) { setStarted(true); setPlaying(true); void runCycle('Operation start'); }
+    else void runCycle('Manual re-plan');
+  };
+  const reset = () => {
+    epoch.current++;
+    inflight.current = false;
+    setThinking(false);
+    setStarted(false);
+    setBrief(null);
+    setState(createScenario());
+  };
+  const disrupt = (type: 'bridgeClosure' | 'depotShortage' | 'rainSurge' | 'sosRequest') => send({ type, id: uid() });
+  const closeRoad = (c: Coordinate) => send({ type: 'closeRoadAt', id: uid(), coordinate: c });
+
+  if (loadError) return <div className="loading">Could not load the road graph: {loadError}</div>;
+
+  const d = state.disruptions;
+  const briefShown = brief ?? { text: ruleBrief(state), source: `Deterministic summary · ${clock(state.clock)}` };
+  const aiLabel = ai.available ? `${ai.kind === 'ollama' ? 'Local' : 'Hosted'} AI · ${ai.model}` : 'AI offline · rules only';
+
+  return (
+    <div className="shell">
+      <nav className="rail" aria-label="Sections">
+        <div className="brand" aria-hidden>
+          <svg width="34" height="34" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#21272A" /><path d="M7 23 L13 9 L19 19 L25 11" fill="none" stroke="#3DDBD9" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /><circle cx="25" cy="11" r="3" fill="#F4B860" /></svg>
+        </div>
+        {VIEWS.map(v => (
+          <a key={v.id} href={`#${v.id}`} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>
+            <v.icon size={19} aria-hidden />{v.label}
+          </a>
+        ))}
+        <span className="spacer" />
+      </nav>
+
+      <main>
+        <header className="header">
+          <div>
+            <div className={`eyebrow ${started && playing ? '' : 'paused'}`}>
+              <span className="sim-badge"><span className="live-dot" />Simulation</span>
+              <span>RELAY · Operation Monsoon</span>
+              <span className="mono">{clock(state.clock)}</span>
+              <span title="Scenario rainfall drives the Weather agent">Scenario rain <b style={{ color: state.weather.level === 'severe' ? 'var(--coral)' : 'var(--amber)' }}>{state.weather.rainMm} mm/h</b></span>
+              {live && <span title="Live conditions from Open-Meteo, shown for context">Live Bengaluru {Math.round(live.temp)}°C · {live.rain} mm · {Math.round(live.wind)} km/h wind</span>}
+            </div>
+            <h1><SplitText text="Bengaluru East " /><SplitText className="accent" text="flood relief swarm" delay={0.35} /></h1>
+          </div>
+          <div className="controls">
+            <button className="btn primary" onClick={start} disabled={!graph || thinking}>
+              <Zap size={15} />{!started ? 'Start operation' : thinking ? 'Coordinating…' : 'Re-plan now'}
+            </button>
+            <button className="btn icon" onClick={() => setPlaying(p => !p)} disabled={!started} aria-label={playing ? 'Pause simulation' : 'Resume simulation'}>
+              {playing ? <Pause size={15} /> : <Play size={15} />}
+            </button>
+            <div className="seg" role="group" aria-label="Simulation speed">
+              {[1, 2, 4].map(x => <button key={x} aria-pressed={speed === x} onClick={() => setSpeed(x)} title={`${x / 2} simulated min per second`}>{x}×</button>)}
+            </div>
+            <span className="divider" />
+            <label className="toggle" title={ai.available ? 'Let the language model rank open needs; code still enforces every constraint' : 'No language model reachable; deterministic agents only'}>
+              <input type="checkbox" checked={aiOn && ai.available} disabled={!ai.available} onChange={e => setAiOn(e.target.checked)} />
+              <Bot size={15} />{aiLabel}
+            </label>
+            <button className="btn icon" onClick={reset} aria-label="Reset scenario" title="Reset scenario"><RotateCcw size={15} /></button>
+          </div>
+        </header>
+
+        <div className="disrupt" role="group" aria-label="Inject disruption">
+          <span className="label">Inject disruption</span>
+          <button className={`btn danger ${d.bridge ? 'done' : ''}`} disabled={!started} onClick={() => disrupt('bridgeClosure')}><Construction size={15} />Bridge closure</button>
+          <button className={`btn danger ${d.shortage ? 'done' : ''}`} disabled={!started || d.shortage} onClick={() => disrupt('depotShortage')}><PackageX size={15} />Depot stock loss</button>
+          <button className={`btn warn ${d.surge ? 'done' : ''}`} disabled={!started || d.surge} onClick={() => disrupt('rainSurge')}><CloudRainWind size={15} />Rain surge</button>
+          <button className={`btn warn ${d.sos ? 'done' : ''}`} disabled={!started || d.sos} onClick={() => disrupt('sosRequest')}><Siren size={15} />New SOS request</button>
+          <span className="hint">{started ? 'Or use “Close a road” on the map. Agents re-plan automatically.' : 'Start the operation to dispatch, then inject disruptions while vehicles are moving.'}</span>
+        </div>
+
+        {view === 'overview' && (
+          <>
+            <Kpis s={state} />
+            <AgentStrip s={state} thinking={thinking} />
+            <div className="grid">
+              <SpotlightCard className="span-8 map-card" label="Operations map">
+                <div className="card-head">
+                  <h2 className="card-title"><LayoutDashboard size={16} />Operations map</h2>
+                  <span className="card-meta">OSM roads · {graph ? `${graph.nodeCount.toLocaleString('en-IN')} nodes, ${graph.edgeCount.toLocaleString('en-IN')} directed edges` : 'loading graph…'}</span>
+                </div>
+                <MapView state={state} ready={!!graph} onCloseRoad={closeRoad} />
+              </SpotlightCard>
+              <Timeline s={state} />
+              <PriorityRequests s={state} />
+              <RevisionCard s={state} />
+              <BriefCard text={briefShown.text} source={briefShown.source} busy={briefBusy} aiAvailable={ai.available && aiOn} onRefresh={() => void refreshBrief(ai.available && aiOn)} />
+              <DeliveriesTable s={state} />
+            </div>
+          </>
+        )}
+        {view === 'requests' && <RequestsView s={state} />}
+        {view === 'supply' && <SupplyView s={state} />}
+        {view === 'fleet' && <FleetView s={state} />}
+        {view === 'activity' && <ActivityView s={state} />}
+
+        <p className="footer-note">
+          Simulation: shelters, stock, fleet, rainfall and incidents are scenario data, not live emergency information. Roads and lakes ©{' '}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> (ODbL), southeast Bengaluru extract;
+          routing ignores turn restrictions and real-time flood passability. Language-model output is advisory: stock, capacity and road-safety checks are enforced in code.
+        </p>
+      </main>
+    </div>
+  );
+}
